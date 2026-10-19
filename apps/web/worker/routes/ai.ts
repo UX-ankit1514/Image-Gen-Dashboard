@@ -9,7 +9,7 @@ import {
   addReference, chooseProvider, claimCompanionJob, claimSignIn, composePreview, connectionsView, createConsistencyJob, createGenerateJobs, createPairingCode, createPromptJob,
   listSuggestions, resolveSuggestion,
   deviceFromToken, finishCompanionJob, finishSignIn, getCard, getConnections, getProject, heartbeat, P, pairDevice, queueIngest, recordGeneratedAsset,
-  requestSignIn, revokeDevice, setProviderEnabled, useGenerated, type CompanionReport, type Device,
+  requestSignIn, revokeDevice, setProviderEnabled, startSignIn, useGenerated, type CompanionReport, type Device,
 } from '@acs/firestore';
 import { analysisTask, authorizeUrl, exchangeCode, oauthConfig, revokeToken, type AiTask } from '@acs/providers';
 import { decryptJson, encryptJson, IMAGE_EXT, IMAGE_MIME, invalid, MAX_UPLOAD_BYTES, newId, notFound, nowIso, pkcePair, randomToken, sniffImage, UPLOAD_KINDS } from '@acs/shared';
@@ -244,7 +244,14 @@ ai.post('/companion/jobs/next', async (c) => {
   return c.json({ job: { id: job.id, type: job.type, provider, task: (job.input as { task: AiTask }).task } });
 });
 
-/** The companion asks while a job runs: a run cancelled from the dashboard stops the image in progress. */
+/** The helper, opened from the website's link, is signing in to ChatGPT in its own Terminal window. */
+ai.post('/companion/sign-in/start', async (c) => {
+  const d = await device(c);
+  await body(c, z.object({ provider: z.literal('openai') }));
+  await startSignIn(ctxFor(c.env, `device:${d.id}`), d.id);
+  return c.json({ ok: true });
+});
+
 ai.post('/companion/sign-in/result', async (c) => {
   const d = await device(c);
   const b = await body(c, z.object({ provider: z.literal('openai'), ok: z.boolean(), message: z.string().max(500).nullable().optional() }));
@@ -252,6 +259,7 @@ ai.post('/companion/sign-in/result', async (c) => {
   return c.json({ ok: true });
 });
 
+/** The companion asks while a job runs: a run cancelled from the dashboard stops the image in progress. */
 ai.post('/companion/jobs/:jid/state', async (c) => {
   const d = await device(c);
   const ctx = ctxFor(c.env, `device:${d.id}`);

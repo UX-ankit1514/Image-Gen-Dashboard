@@ -3,10 +3,16 @@
  * Arnifi Local Companion (PRD §61).
  *
  *   npm run companion -- connect # ask for the connect code the website shows, pair, then keep running
+ *   npm run companion -- connect creative-studio://connect/…   # what "Sign in with ChatGPT" opens
  *   npm run companion -- pair --url https://studio.example.com --code 123456 [--name "Ankit's Mac"]
  *   npm run companion            # run: heartbeat + take AI tasks
  *   npm run companion -- status  # what is installed and how it is signed in
  *   npm run companion -- unpair [--url https://studio.example.com]
+ *   npm run companion -- link    # (re)install the creative-studio:// link; `unlink` removes it
+ *
+ * "Sign in with ChatGPT" on the website opens a creative-studio:// link, which starts this helper in a
+ * Terminal window (link.ts). From there it pairs by itself (asking first for a site it hasn't seen),
+ * runs ChatGPT's own sign-in (`codex login`) when needed, and keeps running to make the images.
  *
  * One companion can serve several Creative Studio sites (say localhost and the live site): each
  * `pair` adds a site, and a running companion picks a new pairing up within seconds. Only one
@@ -24,6 +30,8 @@ import { ProviderError, type AIProvider, type AiTask } from '@acs/providers';
 import { ClaudeCodeLocal } from './providers/claude';
 import { OpenAICodexLocal } from './providers/codex';
 import { parseConnectCode } from './connect';
+import { findBin, run } from './exec';
+import { ensureLink, removeLink } from './link';
 
 const VERSION = '0.1.0';
 const DIR = join(homedir(), '.arnifi-companion');
@@ -136,16 +144,64 @@ function lineReader() {
   };
 }
 
+/** True unless the site says this computer is no longer paired (an unreachable site counts as paired). */
+async function stillPaired(site: Config, r: Awaited<ReturnType<typeof report>>) {
+  try { await call(site, '/companion/heartbeat', r); return true; }
+  catch (e) { return !/not paired/i.test((e as Error).message); }
+}
+
+const yes = (answer: string | null) => answer !== null && !/^n/i.test(answer.trim());
+
 /**
- * What the double-click launchers run: ask for the connect code the website shows (or just carry on
- * when this computer is already connected), pair, and keep running. One step for the person.
+ * Makes sure ChatGPT's tool is installed and signed in with a ChatGPT plan, right here in the
+ * terminal: `codex login` opens ChatGPT's own sign-in page in the browser. The sites hear about it as
+ * it happens, so the website moves on by itself. `ask` = check with the person first (they didn't come
+ * from "Sign in with ChatGPT").
+ */
+async function ensureChatGpt(sites: Config[], reader: ReturnType<typeof lineReader>, ask: boolean) {
+  let d = await codex.detect();
+  if (!d.installed) {
+    console.log('\n  ChatGPT\'s tool (the Codex CLI) is not on this computer yet. Creative Studio uses it to make images with your ChatGPT plan.');
+    if (yes(await reader.ask('  Install it now? [Y/n] '))) {
+      // the npm that started this helper; works on Windows too, where npm itself is a .cmd shim
+      const npm = process.env.npm_execpath ? { bin: process.execPath, args: [process.env.npm_execpath] } : { bin: findBin('npm'), args: [] };
+      console.log('  Installing (npm i -g @openai/codex)…');
+      await run(npm.bin, [...npm.args, 'i', '-g', '@openai/codex'], { timeoutMs: 10 * 60_000, echo: true });
+      codex.bin = findBin('codex');
+      d = await codex.detect();
+    }
+    if (!d.installed) { console.log('  Not installed. You can install it later with: npm i -g @openai/codex'); return; }
+  }
+  if (d.subscriptionBacked) { console.log('  ✓ Signed in to ChatGPT.'); return; }
+  if (ask && !yes(await reader.ask('\n  ChatGPT is not signed in on this computer. Sign in now so Creative Studio can make images? [Y/n] '))) return;
+  if (d.loggedIn) console.log('  Codex is signed in with an API key. Creative Studio only uses your ChatGPT plan, so sign in with your ChatGPT account.');
+  console.log('\n  Opening ChatGPT\'s sign-in page in your browser. Sign in the way you normally do, then come back here.\n');
+  await Promise.all(sites.map((s) => call(s, '/companion/sign-in/start', { provider: 'openai' }).catch(() => {})));
+  const r = await codex.signIn();
+  const after = await report();
+  // a heartbeat first, so each site already shows Connected when it hears the sign-in finished
+  await Promise.all(sites.map(async (s) => {
+    await call(s, '/companion/heartbeat', after).catch(() => {});
+    await call(s, '/companion/sign-in/result', { provider: 'openai', ok: r.ok, message: r.message }).catch(() => {});
+  }));
+  console.log(r.ok ? '\n  ✓ Signed in to ChatGPT. Images are now made with your ChatGPT plan.' : `\n  ${r.message} You can try again from the website.`);
+}
+
+/**
+ * What the double-click launchers and the website's link run: pair with the site (asking for the
+ * connect code the website shows, or taking it from the link), make sure ChatGPT is signed in, and
+ * keep running. One step for the person.
  */
 async function connect() {
   console.log('\n  Creative Studio helper\n  ----------------------');
-  const known = loadSites();
+  const linked = ensureLink();
+  if (linked.changed) console.log('  Set up: “Sign in with ChatGPT” on the website now opens this helper by itself.');
   const reader = lineReader();
   let given = process.argv.slice(3).filter((a) => !a.startsWith('--')).join(' ');
+  let fromLink = false;
+  let checked: Awaited<ReturnType<typeof report>> | null = null;
   for (;;) {
+    const known = loadSites();
     const text = given || await reader.ask(known.length
       ? '\n  Paste the connect code from the website and press Enter.\n  (Already connected? Just press Enter to start the helper.)\n  > '
       : '\n  Paste the connect code from the website and press Enter.\n  > ');
@@ -158,10 +214,26 @@ async function connect() {
     }
     const parsed = parseConnectCode(text);
     if ('error' in parsed) { console.log(`  ${parsed.error}`); continue; }
+    fromLink = parsed.link;
+    // already connected to this site: the link only starts the helper, no new pairing (and no new device)
+    const existing = known.find((s) => originOf(s.url) === originOf(parsed.url));
+    if (existing) {
+      console.log(`  Checking the connection to ${originOf(parsed.url)}…`);
+      checked ??= await report();
+      if (await stillPaired(existing, checked)) { console.log(`  Connected to ${originOf(parsed.url)} as "${existing.name}".`); break; }
+    }
+    // a link can be opened by any web page: a site this computer hasn't seen is confirmed first
+    if (parsed.link && !existing && !yes(await reader.ask(`\n  Connect this computer to ${originOf(parsed.url)}?\n  That site can then make images and text with your own ChatGPT and Claude sign-ins. [Y/n] `))) {
+      console.log('  Not connected.');
+      reader.close();
+      process.exit(0);
+    }
     const problem = await pairWith(parsed.url, parsed.code, deviceName(), false);
     if (!problem) break;
     console.log(`  ${problem}`);
+    if (parsed.link) console.log('  On the website, press Sign in with ChatGPT again, or paste a connect code here.');
   }
+  await ensureChatGpt(loadSites(), reader, !fromLink);
   reader.close();
   await start();
 }
@@ -255,7 +327,9 @@ async function start() {
     process.exit(2);
   }
   if (!takeLock()) {
-    console.log('The helper is already running on this computer. It picks up a new connection within a few seconds, so you can close this window.');
+    // the running helper re-reads its sites and what is signed in when the config file changes
+    try { utimesSync(CONFIG, new Date(), new Date()); } catch { /* it checks again within a minute */ }
+    console.log('The helper is already running in another window and picks this up within a few seconds. You can close this window.');
     process.exit(0);
   }
   let configTime = existsSync(CONFIG) ? statSync(CONFIG).mtimeMs : 0;
@@ -277,7 +351,7 @@ async function start() {
       return;
     }
     signingIn = true;
-    log('▶ opening the ChatGPT sign-in in your browser');
+    log('▶ Sign in with ChatGPT, asked from the website: opening ChatGPT\'s sign-in page in your browser');
     try {
       const r = await codex.signIn();
       state = await report();
@@ -303,6 +377,9 @@ async function start() {
       for (const s of next.filter((n) => !sites.some((o) => o.token === n.token))) { log(`paired with ${originOf(s.url)}`); void beat(s); }
       sites = next;
       if (!sites.length) { log('Unpaired from every site. Stopping.'); process.exit(0); }
+      // a sign-in done in another window counts straight away
+      state = await report();
+      await Promise.all(sites.map(beat));
     }
     const providers = (['claude', 'openai'] as const).filter((p) => (p === 'claude' ? state.claude : state.codex).subscriptionBacked);
     let got = false;
@@ -340,6 +417,11 @@ const cmd = process.argv[2] && !process.argv[2].startsWith('--') ? process.argv[
 if (cmd === 'pair') await pair();
 else if (cmd === 'connect') await connect();
 else if (cmd === 'status') printStatus(await report());
+else if (cmd === 'link' || cmd === 'unlink') {
+  const r = cmd === 'link' ? ensureLink(true) : removeLink();
+  console.log(r.problem ?? (cmd === 'link' ? '“Sign in with ChatGPT” on the website now opens the helper by itself.' : 'Removed. The website can no longer open the helper by itself.'));
+  process.exit(r.problem ? 1 : 0);
+}
 else if (cmd === 'unpair') {
   const url = arg('url');
   if (url) saveSites(loadSites().filter((s) => originOf(s.url) !== originOf(url)));

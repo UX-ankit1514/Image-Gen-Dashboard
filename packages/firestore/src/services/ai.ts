@@ -106,6 +106,14 @@ export async function claimSignIn(ctx: Ctx, conns: ProviderConnection[], deviceI
   });
 }
 
+/** The helper started ChatGPT's sign-in by itself (opened from the website's link): the dashboard shows
+ *  it as open in the browser and doesn't ask a second time. */
+export async function startSignIn(ctx: Ctx, deviceId: string) {
+  const [openai] = await getConnections(ctx);
+  const { disabled: _d, ...cur } = openai as ProviderConnection & { disabled?: boolean };
+  await ctx.db.set(P.connection('openai'), { ...cur, signIn: { state: 'opened', at: nowIso(), deviceId, message: null }, updatedAt: nowIso() });
+}
+
 /** The CLI's sign-in ended. On success the heartbeat the companion sends first has already marked it connected. */
 export async function finishSignIn(ctx: Ctx, deviceId: string, ok: boolean, message: string | null) {
   const [openai] = await getConnections(ctx);
@@ -167,6 +175,8 @@ export async function heartbeat(ctx: Ctx, device: Device, report: CompanionRepor
       usageLimit: cur.usageLimit?.reached && cur.usageLimit.resetAt && Date.parse(cur.usageLimit.resetAt) < Date.now() ? null : cur.usageLimit,
       lastCheckedAt: t, updatedAt: t,
     };
+    // signed in after all: an older sign-in attempt that failed or timed out no longer matters
+    if (status === 'connected' && cur.signIn) out.signIn = null;
     if (refused) out.usageLimit = { reached: false, resetAt: null, message: `${id === 'claude' ? 'Claude Code' : 'Codex'} is signed in with an API key. Creative Studio only uses your subscription sign-in, so it won't use this connection.` };
     if (!wasConnected && status === 'connected') void audit(ctx, 'provider.connected', 'provider', id, { via: 'companion', device: device.id });
     return out;

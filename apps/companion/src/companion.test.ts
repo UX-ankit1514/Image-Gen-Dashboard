@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { helperLink } from '../../web/src/lib/helperLink';
 import { parseConnectCode } from './connect';
 import { findBin, launchFor, type Host } from './resolve';
 
@@ -12,16 +13,33 @@ function host(platform: NodeJS.Platform, files: Record<string, string>, env: Rec
 
 describe('connect code', () => {
   it('takes the site and code from one pasted line', () => {
-    expect(parseConnectCode('https://studio.example.com/#482913')).toEqual({ url: 'https://studio.example.com', code: '482913' });
-    expect(parseConnectCode('  "http://localhost:5173/#000123"  ')).toEqual({ url: 'http://localhost:5173', code: '000123' });
-    expect(parseConnectCode('https://studio.example.com 482913')).toEqual({ url: 'https://studio.example.com', code: '482913' });
-    expect(parseConnectCode('studio.example.com/#482913')).toEqual({ url: 'https://studio.example.com', code: '482913' });
+    expect(parseConnectCode('https://studio.example.com/#482913')).toEqual({ url: 'https://studio.example.com', code: '482913', link: false });
+    expect(parseConnectCode('  "http://localhost:5173/#000123"  ')).toEqual({ url: 'http://localhost:5173', code: '000123', link: false });
+    expect(parseConnectCode('https://studio.example.com 482913')).toEqual({ url: 'https://studio.example.com', code: '482913', link: false });
+    expect(parseConnectCode('studio.example.com/#482913')).toEqual({ url: 'https://studio.example.com', code: '482913', link: false });
   });
   it('explains what is wrong instead of failing silently', () => {
     expect(parseConnectCode('482913')).toMatchObject({ error: expect.stringMatching(/only the 6-digit code/) });
     expect(parseConnectCode('')).toMatchObject({ error: expect.any(String) });
     expect(parseConnectCode('hello world')).toMatchObject({ error: expect.stringMatching(/does not look like/) });
     expect(parseConnectCode('ftp://x.com/#123456')).toMatchObject({ error: expect.stringMatching(/not valid/) });
+  });
+});
+
+describe('the link "Sign in with ChatGPT" opens', () => {
+  it('carries the site and code from the website to the helper', () => {
+    const link = helperLink('http://localhost:5173', '004821');
+    expect(link).toMatch(/^creative-studio:\/\/connect\/[A-Za-z0-9_-]+$/);   // nothing bash or cmd.exe could act on
+    expect(parseConnectCode(link)).toEqual({ url: 'http://localhost:5173', code: '004821', link: true });
+    expect(parseConnectCode(helperLink('https://image-gen-dashboard-eight.vercel.app', '999999'))).toEqual({ url: 'https://image-gen-dashboard-eight.vercel.app', code: '999999', link: true });
+  });
+  it('accepts what browsers add, refuses anything else', () => {
+    const link = helperLink('https://studio.example.com', '123456');
+    expect(parseConnectCode(`${link}/`)).toMatchObject({ url: 'https://studio.example.com', link: true });   // Windows can append a slash
+    expect(parseConnectCode(link.toUpperCase().replace('CREATIVE-STUDIO://CONNECT/', 'creative-studio://connect/'))).toMatchObject({ error: expect.any(String) });
+    expect(parseConnectCode('creative-studio://connect/')).toMatchObject({ error: expect.stringMatching(/not complete/) });
+    expect(parseConnectCode('creative-studio://connect/a;rm -rf ~')).toMatchObject({ error: expect.any(String) });
+    expect(parseConnectCode(`creative-studio://connect/${Buffer.from('ftp://x.com#123456').toString('base64url')}`)).toMatchObject({ error: expect.any(String) });
   });
 });
 

@@ -15,7 +15,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AlertTriangle, ArrowLeft, Ban, Check, ChevronDown, Loader2, MonitorSmartphone, PauseCircle, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Ban, Check, ChevronDown, Loader2, LogIn, MonitorSmartphone, PauseCircle, RefreshCw, RotateCcw, Sparkles, SquareTerminal } from 'lucide-react';
 import { CardScene, replaceBackground } from '@acs/renderer';
 import type { Batch, Design, Job } from '@acs/types';
 import { api } from '../lib/api';
@@ -28,6 +28,7 @@ import { Thumb } from '../components/Thumb';
 import { LazyListingPreview } from '../listing';
 import { FitWidth } from '../listing/ListingMock';
 import { pickProvider, planLabel, useConnections } from '../editor/ai/useAi';
+import { ConnectChatGpt } from './Connections';
 
 type GenJob = Omit<Job, 'input'> & { request: string; prompt: string; assetIds: string[] };
 interface Run { batch: Batch; jobs: GenJob[] }
@@ -77,6 +78,9 @@ export function GenerateStartPage() {
   const { data: cards, isLoading } = useCards(pid);
   const { data: conns, isLoading: connsLoading } = useConnections();
   const provider = pickProvider(conns, proj?.project.provider ?? 'auto', 'imageGeneration');
+  const chatgpt = conns?.connections.find((c) => c.provider === 'openai');
+  const choice = proj?.project.provider ?? 'auto';
+  const [connecting, setConnecting] = useState(false);
   const [selected, setSelected] = useState<string[]>(() => params.get('cards')?.split(',').filter(Boolean) ?? []);
   const [mode, setMode] = useState<'brief' | 'prompt'>('brief');
   const [prompt, setPrompt] = useState('');
@@ -120,12 +124,25 @@ export function GenerateStartPage() {
       </header>
 
       {!provider && !connsLoading ? (
-        <div className="mb-6 flex items-center gap-3 rounded-lg border border-[#ecd9b3] bg-warn-bg px-3.5 py-2.5 text-[13px] text-[#7a4f10]">
+        <div className="mb-6 flex items-center gap-3 rounded-lg border border-[#ecd9b3] bg-warn-bg px-3.5 py-2.5 text-[13px] text-[#7a4f10]" data-testid="gen-no-ai">
           <AlertTriangle className="size-4 shrink-0" />
-          <span className="flex-1">No AI that can make images is connected. Connect ChatGPT, then come back to generate.</span>
-          <Link to="/connections"><Button size="sm">Open AI Connections</Button></Link>
+          {choice === 'claude' || choice === 'none' || chatgpt?.status === 'limited' || (chatgpt as { disabled?: boolean } | undefined)?.disabled ? (
+            <>
+              <span className="flex-1">{chatgpt?.status === 'limited' ? chatgpt.usageLimit?.message ?? 'ChatGPT needs attention before it can make images.' : 'No AI that can make images is connected. Connect ChatGPT, then come back to generate.'}</span>
+              <Link to="/connections"><Button size="sm">Open AI Connections</Button></Link>
+            </>
+          ) : (
+            <>
+              {/* one click from here: the helper opens in Terminal, signs in to ChatGPT if needed, and Generate unlocks */}
+              <span className="flex-1">{chatgpt?.status === 'unavailable' ? 'ChatGPT is signed in, but the helper app isn’t running on your computer, so images can’t be made yet.' : 'Sign in with ChatGPT once, and images are made with your ChatGPT plan.'}</span>
+              <Button size="sm" variant="primary" icon={chatgpt?.status === 'unavailable' ? <SquareTerminal className="size-3.5" /> : <LogIn className="size-3.5" />} onClick={() => setConnecting(true)} data-testid="gen-connect">
+                {chatgpt?.status === 'unavailable' ? 'Start helper app' : 'Sign in with ChatGPT'}
+              </Button>
+            </>
+          )}
         </div>
       ) : null}
+      {connecting ? <ConnectChatGpt onClose={() => setConnecting(false)} /> : null}
 
       <div className="mb-2 text-[13px] font-semibold">How should the new photos be described?</div>
       <div className="grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="How the new photos are described">

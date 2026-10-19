@@ -45,10 +45,13 @@ export class OpenAICodexLocal implements AIProvider {
   /**
    * "Sign in with ChatGPT" from the dashboard: the CLI's own browser sign-in (`codex login`, never
    * `--with-api-key`). It opens ChatGPT's sign-in page in the default browser on this computer and waits
-   * for it on a local port; the tokens stay in the CLI's own store.
+   * for it on a local port; the tokens stay in the CLI's own store. Its output (with the sign-in link,
+   * should the browser not open) shows in the helper's Terminal window. Already signed in with ChatGPT,
+   * it does nothing: a second sign-in would only open the browser again.
    */
   async signIn(): Promise<{ ok: boolean; message: string | null }> {
-    const r = await run(this.bin, ['login'], { timeoutMs: 5 * 60_000 });
+    if ((await this.detect()).subscriptionBacked) return { ok: true, message: null };
+    const r = await run(this.bin, ['login'], { timeoutMs: 5 * 60_000, echo: true });
     const after = await this.detect();
     if (after.subscriptionBacked) return { ok: true, message: null };
     if (!after.installed) return { ok: false, message: 'The ChatGPT tool (the Codex CLI) is not installed on this computer. Install it with: npm i -g @openai/codex' };

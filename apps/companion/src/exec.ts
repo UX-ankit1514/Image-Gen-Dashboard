@@ -23,7 +23,8 @@ function stop(child: ChildProcess) {
 
 export interface RunResult { code: number; stdout: string; stderr: string; timedOut: boolean }
 
-export function run(bin: string, args: string[], opts: { input?: string; cwd?: string; timeoutMs?: number; signal?: AbortSignal } = {}): Promise<RunResult> {
+/** `echo` also shows the CLI's output in this terminal as it comes (a sign-in prints its link there). */
+export function run(bin: string, args: string[], opts: { input?: string; cwd?: string; timeoutMs?: number; signal?: AbortSignal; echo?: boolean } = {}): Promise<RunResult> {
   return new Promise((resolve) => {
     const launch = launchFor(bin, args);
     const child = spawn(launch.command, launch.args, { cwd: opts.cwd, env: cleanEnv(), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -32,8 +33,8 @@ export function run(bin: string, args: string[], opts: { input?: string; cwd?: s
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; stop(child); }, opts.timeoutMs ?? 300_000);
     opts.signal?.addEventListener('abort', () => stop(child));
-    child.stdout.on('data', (c) => (stdout += c));
-    child.stderr.on('data', (c) => (stderr += c));
+    child.stdout.on('data', (c) => { stdout += c; if (opts.echo) process.stdout.write(c); });
+    child.stderr.on('data', (c) => { stderr += c; if (opts.echo) process.stderr.write(c); });
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, stdout, stderr: stderr + e.message, timedOut }); });
     child.on('close', (code) => { clearTimeout(timer); resolve({ code: code ?? -1, stdout, stderr, timedOut }); });
     // codex needs stdin closed (`< /dev/null` in the shell scripts); claude reads the prompt from it
