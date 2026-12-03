@@ -59,7 +59,14 @@ function CardPanel() {
         <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">Card</span>
       </div>
       <Section title="Source">
-        {page ? (
+        {card.sheetRow ? (
+          // a card made from a sheet: its row, then the page it is for (when the row named one)
+          <>
+            <div className="text-[12.5px]"><span className="font-medium">Row {card.sheetRow.row}</span> <span className="text-muted">of {card.sheetRow.file}{card.sheetRow.sheet && card.sheetRow.sheet !== card.sheetRow.file.replace(/\.[a-z0-9]+$/i, '') ? ` · ${card.sheetRow.sheet}` : ''}</span></div>
+            {page?.url ? <a href={page.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[12.5px] break-all text-info hover:underline">{pathOf(page.url)}<ExternalLink className="size-3 shrink-0" /></a> : null}
+            {card.imagePrompt ? <div className="text-[12px] leading-relaxed text-muted"><span className="font-medium text-ink">Image prompt:</span> {card.imagePrompt}</div> : null}
+          </>
+        ) : page ? (
           <>
             {page.status === 'removed' ? <Badge tone="err">Source page is no longer available</Badge> : null}
             <a href={page.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[12.5px] break-all text-info hover:underline">{pathOf(page.url)}<ExternalLink className="size-3 shrink-0" /></a>

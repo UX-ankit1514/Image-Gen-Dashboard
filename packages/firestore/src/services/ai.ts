@@ -6,7 +6,7 @@
  * are signed in; only subscription sign-ins count (Claude Code with claude.ai, Codex with ChatGPT).
  * Capabilities come from that report — detected, never assumed.
  */
-import { CLAUDE_CAPS, CODEX_CAPS, compact, consistencyTask, imageTask, textTask, type AiTask, type DetectedCli, type PostKind, type TaskContext } from '@acs/providers';
+import { CLAUDE_CAPS, CODEX_CAPS, compact, consistencyTask, effectiveRequest, imageTask, textTask, type AiTask, type DetectedCli, type PostKind, type TaskContext } from '@acs/providers';
 import { applyOverrides, replaceBackground } from '@acs/renderer';
 import { invalid, newId, notFound, nowIso, pairingCode, randomToken, sha256Text } from '@acs/shared';
 import {
@@ -262,18 +262,32 @@ export interface GenerateInput {
   urls: Record<string, string>;
 }
 
-async function generationContext(ctx: Ctx, project: Project, card: Card, request: string) {
-  const c = await cardContext(ctx, project, card);
-  const refs = await ctx.db.query<Reference>(P.references(project.id), { limit: 40 });
-  const recipe = await getRecipe(ctx, project.recipeId);
+/** What every card in a run shares: read once per run, not once per card. */
+async function projectMemory(ctx: Ctx, project: Project) {
+  const [refs, recipe] = await Promise.all([ctx.db.query<Reference>(P.references(project.id), { limit: 40 }), getRecipe(ctx, project.recipeId)]);
+  return { references: refs.map((r) => ({ kind: r.kind, note: r.note || r.assetId })), recipeName: recipe?.name };
+}
+
+async function generationContext(ctx: Ctx, project: Project, card: Card, request: string, memory?: Awaited<ReturnType<typeof projectMemory>>) {
+  const [c, m] = await Promise.all([cardContext(ctx, project, card), memory ?? projectMemory(ctx, project)]);
   return {
     c,
     gc: {
-      project, recipeName: recipe?.name, page: c.page, design: c.design, rejections: c.rejections, originalPrompt: c.lastPrompt,
-      references: refs.map((r) => ({ kind: r.kind, note: r.note || r.assetId })), request,
+      project, recipeName: m.recipeName, page: c.page, design: c.design, rejections: c.rejections, originalPrompt: c.lastPrompt,
+      // a card made from a sheet row brings its own request (the row's image prompt)
+      references: m.references, request, cardRequest: card.imagePrompt ?? null,
       width: c.design.canvas.width, height: c.design.canvas.height,
     },
   };
+}
+
+/** Runs `fn` over `items`, at most `limit` at a time, keeping their order. */
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const lane = async () => { for (let i = next++; i < items.length; i = next++) out[i] = await fn(items[i]); };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+  return out;
 }
 
 export async function composePreview(ctx: Ctx, projectId: string, cardId: string, prompt: string, mode: 'generate' | 'edit') {
@@ -283,21 +297,24 @@ export async function composePreview(ctx: Ctx, projectId: string, cardId: string
   return imageTask({ ...gc, mode, n: 1 }).prompt;
 }
 
-/** Background generation, one job per card (PRD §33–34, §64): failures never take successes with them. */
+/** Background generation, one job per card (PRD §33–34, §64): failures never take successes with them.
+ *  Each card's context is read in parallel (8 at a time), so a 200-card run starts in seconds. */
 export async function createGenerateJobs(ctx: Ctx, projectId: string, input: GenerateInput) {
   const project = await getProject(ctx, projectId);
   const conn = await chooseProvider(ctx, project.provider, input.mode === 'edit' ? 'imageEditing' : 'imageGeneration', input.provider);
-  const jobs = [];
-  for (const cardId of input.cardIds) {
+  const memory = await projectMemory(ctx, project);
+  const jobs = await mapLimit(input.cardIds, 8, async (cardId) => {
     const card = await getCard(ctx, projectId, cardId);
-    const { c, gc } = await generationContext(ctx, project, card, input.prompt);
+    const { c, gc } = await generationContext(ctx, project, card, input.prompt, memory);
     const bg = c.design.layers.find((l) => l.type === 'background');
     const editUrl = input.mode === 'edit' && bg?.type === 'background' && bg.assetId ? input.urls[bg.assetId] ?? null : null;
     if (input.mode === 'edit' && !editUrl) throw invalid(`${card.name} has no background to edit.`);
     const { task, post, prompt } = imageTask({ ...gc, mode: input.mode, editImageUrl: editUrl, n: Math.min(4, Math.max(1, input.variations)) });
-    jobs.push({ type: 'ai.image' as const, executor: 'companion' as const, cardId, provider: conn.provider,
-      input: { task, post, provider: conn.provider, meta: { cardId, projectId, autoUse: input.autoUse, request: input.prompt, composedPrompt: prompt, assetIds: [] } } });
-  }
+    // the request as this card used it (the run's prompt, or the card's own), so "Use" records it on the version
+    const request = effectiveRequest(gc);
+    return { type: 'ai.image' as const, executor: 'companion' as const, cardId, provider: conn.provider,
+      input: { task, post, provider: conn.provider, meta: { cardId, projectId, autoUse: input.autoUse, request, composedPrompt: prompt, assetIds: [] } } };
+  });
   if (input.batchId) return { batchId: input.batchId, jobs: await appendToBatch(ctx, input.batchId, jobs) };
   if (jobs.length === 1 && !input.review) return { batchId: null, jobs: [await enqueue(ctx, { ...jobs[0], projectId })] };
   const { batch, jobs: docs } = await enqueueBatch(ctx, projectId, 'generate', `Generating ${jobs.length} backgrounds`, jobs);

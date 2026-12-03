@@ -6,14 +6,14 @@ import {
   createProject, duplicateCard, duplicateProject, getCard, getCardBundle, getProject, getRecipe, getRevision, getScan,
   listAssets, listCards, listExports, listPages, listProjects, listRecipes, listScans, listVersions, P, queueIngest,
   recentAudit, recomputeStats, rejectCard, renameCard, restoreVersion, retryFailed, retryJob, runBatch, saveDraft,
-  seedRecipes, setCardStatus, startScan, updateProject, createAssetDoc, importLegacyRecords, chooseProvider, enqueue, type RecipeDoc,
+  seedRecipes, setCardStatus, startScan, updateProject, createAssetDoc, importLegacyRecords, importSheetRows, chooseProvider, enqueue, cardSourceSummary, upsertCardSources, requestProjectDelete, type RecipeDoc,
 } from '@acs/firestore';
 import { DIMENSION_PRESETS, GRADIENT_PRESETS, RECIPES } from '@acs/renderer';
 import { analysisTask } from '@acs/providers';
 import { invalid, MAX_UPLOAD_BYTES, newId, notFound, nowIso, sniffImage, UPLOAD_KINDS, IMAGE_EXT, IMAGE_MIME, DEFAULT_NAMING, matchUploads } from '@acs/shared';
 import { projectKey } from '@acs/storage';
 import {
-  BatchBody, CommitVersionBody, CreateBlankCardBody, CreateCardsBody, CreateProjectBody, ExportBody, RejectBody, REJECT_TAGS,
+  BatchBody, CommitVersionBody, CreateBlankCardBody, CreateCardsBody, CreateProjectBody, ExportBody, ImportSheetBody, RejectBody, REJECT_TAGS, sheetIssueMessage, UpsertCardSourcesBody,
   SaveDraftBody, StartScanBody, UpdateProjectBody, CARD_STATUS_LABEL, INBOX_CATEGORIES,
   type Asset, type Batch, type Card, type ExportRecord, type Job, type Project, type SourceChange, type Workspace,
 } from '@acs/types';
@@ -89,6 +89,9 @@ core.patch('/projects/:pid', async (c) => {
   const b = await body(c, UpdateProjectBody);
   return c.json(await updateProject(ctx, c.req.param('pid'), b as Partial<Project>));
 });
+
+/** Delete for good: hidden at once; a background job removes its documents and files (deleteProject.ts). */
+core.delete('/projects/:pid', async (c) => c.json(await requestProjectDelete(ctxFor(c.env), c.req.param('pid')), 202));
 
 core.post('/projects/:pid/rules', async (c) => {
   const ctx = ctxFor(c.env);
@@ -193,6 +196,28 @@ core.post('/projects/:pid/import', async (c) => {
     assetId: z.string(), finalAssetId: z.string().nullable(), position: z.number(),
   })).max(1000) }));
   return c.json(await importLegacyRecords(ctxFor(c.env), c.req.param('pid'), b.records), 201);
+});
+
+/** "Import from sheet": one chunk of mapped rows → cards (one atomic write; sending it again is safe).
+ *  Validation names the sheet row, so a bad row reads "Row 14: the heading is empty." */
+core.post('/projects/:pid/sheet-rows', async (c) => {
+  let raw: unknown;
+  try { raw = await c.req.json(); } catch { throw invalid('The request body is not valid JSON.'); }
+  const r = ImportSheetBody.safeParse(raw);
+  if (!r.success) throw invalid(sheetIssueMessage(r.error.issues, raw), JSON.stringify(r.error.issues).slice(0, 2000));
+  return c.json(await importSheetRows(ctxFor(c.env), c.req.param('pid'), r.data), 201);
+});
+
+/** Earlier cards ("keep the current image" rebuilds them): how many are known, and the photos already
+ *  stored, so `npm run import:relight` uploads each clean photo once. */
+core.get('/card-sources', async (c) => c.json(await cardSourceSummary(ctxFor(c.env))));
+
+core.post('/card-sources', async (c) => {
+  const b = await body(c, UpsertCardSourcesBody);
+  const ctx = ctxFor(c.env);
+  const photos = await ctx.db.getMany<Asset>([...new Set(b.records.map((r) => r.photoAssetId))].map((id) => P.asset(id)));
+  if (photos.some((a) => !a)) throw invalid('A clean photo for these records is not in the library. Upload it first.');
+  return c.json(await upsertCardSources(ctx, b.records), 201);
 });
 
 core.get('/projects/:pid/cards/:cid', async (c) => {

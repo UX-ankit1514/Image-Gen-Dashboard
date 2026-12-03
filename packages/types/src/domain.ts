@@ -1,6 +1,7 @@
 /** The persistent domain model (PRD §9, §41, §50–51), as stored in Firestore. */
 import { z } from 'zod';
 import type { Design, Overrides } from './design';
+import type { RebuildInfo, SheetMode } from './rebuild';
 
 export type Iso = string;
 
@@ -46,6 +47,8 @@ export const WarningCode = z.enum([
   'logo_edge', 'logo_contrast', 'missing_heading', 'missing_subheading', 'headline_overflow',
   'subheading_overflow', 'key_line_contrast', 'unmatched_upload', 'failed_scrape', 'failed_generation',
   'failed_render', 'rejected_image', 'source_changed', 'source_removed', 'aspect_mismatch', 'no_highlights',
+  // "keep the current image": the live image has the old name in it, or the rebuild needs a look
+  'old_name_in_image', 'rebuild_unverified',
 ]);
 export type WarningCode = z.infer<typeof WarningCode>;
 
@@ -114,7 +117,8 @@ export interface Project {
   defaultsRev: string;
   width: number;
   height: number;
-  status: 'active' | 'archived';
+  /** 'deleting': the owner deleted it; it is hidden everywhere while a job removes its data. */
+  status: 'active' | 'archived' | 'deleting';
   provider: ProviderChoice;
   namingTemplate: string;
   stats: ProjectStats;
@@ -122,6 +126,8 @@ export interface Project {
   exportStatus: 'none' | 'partial' | 'exported';
   lastExportAt: Iso | null;
   inputType: string;
+  /** A sheet project: new AI photos per row, or each page's current image rebuilt with the new name. */
+  sheetMode?: SheetMode;
   createdAt: Iso;
   updatedAt: Iso;
   lastEditedAt: Iso;
@@ -197,9 +203,28 @@ export interface Card {
   thumbKey: string | null;
   previewKey: string | null;
   warnings: CardWarning[];
-  sourceLabel: string;          // "Website", "Upload", "Generated", "Import"
+  sourceLabel: string;          // "Website", "Upload", "Generated", "Import", "Sheet"
+  /** Set on cards made from a sheet row, so every image can be traced back to its row. */
+  sheetRow?: SheetSource | null;
+  /** The card's own image request (a sheet's "image prompt" column). Generation uses it as the
+   *  request when the run has no prompt of its own; the project brief still applies. */
+  imagePrompt?: string | null;
+  /** Set on cards of a "keep the current image" sheet project: how the live image was rebuilt. */
+  rebuild?: RebuildInfo | null;
   createdAt: Iso;
   updatedAt: Iso;
+}
+
+/** Where a sheet card came from: enough to find its row again (exports name it, INDEX.csv lists it). */
+export interface SheetSource {
+  /** The uploaded file's name, e.g. "Listing copy.xlsx". */
+  file: string;
+  /** The worksheet's name (a CSV has one sheet). */
+  sheet: string;
+  /** The row number as the spreadsheet shows it. */
+  row: number;
+  /** The sheet's "file name / slug" column, when it has one: the {file} naming token uses it. */
+  slug: string | null;
 }
 
 export interface CardVersion {
@@ -291,7 +316,8 @@ export type JobStatus = z.infer<typeof JobStatus>;
 
 export type JobType =
   | 'ingest' | 'render' | 'export' | 'dedupe' | 'expand_services' | 'rescan_diff'
-  | 'ai.text' | 'ai.vision' | 'ai.image' | 'ai.classify';
+  | 'ai.text' | 'ai.vision' | 'ai.image' | 'ai.classify'
+  | 'sheet.rebuild' | 'project.delete';
 
 export interface Job {
   id: string;

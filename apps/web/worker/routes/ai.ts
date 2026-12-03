@@ -15,7 +15,7 @@ import { analysisTask, authorizeUrl, exchangeCode, oauthConfig, revokeToken, typ
 import { decryptJson, encryptJson, IMAGE_EXT, IMAGE_MIME, invalid, MAX_UPLOAD_BYTES, newId, notFound, nowIso, pkcePair, randomToken, sniffImage, UPLOAD_KINDS } from '@acs/shared';
 import { enqueue } from '@acs/firestore';
 import { projectKey } from '@acs/storage';
-import { Scope, type Asset, type Batch, type Card, type Job, type ProviderConnection } from '@acs/types';
+import { MAX_GENERATE_CARDS, Scope, type Asset, type Batch, type Card, type Job, type ProviderConnection } from '@acs/types';
 import { clients, ctxFor } from '../env';
 import { body, type C, type HonoEnv } from '../http';
 
@@ -126,7 +126,7 @@ async function assetUrlsFor(c: C, ids: string[]) {
 
 ai.post('/ai/generate', async (c) => {
   const b = await body(c, z.object({
-    projectId: z.string(), cardIds: z.array(z.string()).min(1).max(200), prompt: z.string().max(4000), variations: z.number().int().min(1).max(4),
+    projectId: z.string(), cardIds: z.array(z.string()).min(1).max(MAX_GENERATE_CARDS, `choose at most ${MAX_GENERATE_CARDS} cards per run`), prompt: z.string().max(4000), variations: z.number().int().min(1).max(4),
     mode: z.enum(['generate', 'edit']), provider: z.enum(['openai', 'claude']).optional(), autoUse: z.boolean(),
     review: z.boolean().optional(), batchId: z.string().max(64).optional(),
   }));

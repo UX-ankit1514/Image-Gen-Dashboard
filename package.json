@@ -23,7 +23,8 @@
     "build:web": "npm run build -w @acs/web",
     "companion": "tsx apps/companion/src/cli.ts",
     "deploy:firebase": "npm run build:functions && firebase deploy --only firestore:rules,firestore:indexes,functions",
-    "deploy:web": "npm run deploy -w @acs/web"
+    "deploy:web": "npm run deploy -w @acs/web",
+    "import:relight": "npm run import -w @acs/import-relight --"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",

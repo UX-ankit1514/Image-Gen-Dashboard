@@ -3,15 +3,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AlertTriangle, ArrowLeft, Loader2, Download, Eye, EyeOff, FilePlus2, Link2, MoreHorizontal, Sparkles } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Columns2, Loader2, Download, Trash2, Eye, EyeOff, FilePlus2, Link2, MoreHorizontal, Sparkles } from 'lucide-react';
 import type { BatchAction, Scan } from '@acs/types';
 import { api } from '../lib/api';
 import { ago, plural } from '../lib/format';
 import { useCards, useJobs, useProject } from '../lib/queries';
 import type { CardX } from '../lib/types';
-import { Button, Checkbox, cx, Dialog, Empty, IconButton, Input, Menu, MenuItem, Spinner, Textarea } from '../ui';
+import { Button, Checkbox, cx, Dialog, Empty, IconButton, Input, Menu, MenuItem, MenuSeparator, Spinner, Textarea } from '../ui';
 import { Thumb } from '../components/Thumb';
 import { BatchBar, JobsStrip } from '../components/WorkspaceParts';
+import { DeleteProjectDialog } from '../components/DeleteProjectDialog';
 
 export function WorkspacePage() {
   const { pid = '' } = useParams();
@@ -24,6 +25,7 @@ export function WorkspacePage() {
   const updating = useMemo(() => new Set((jobs?.jobs ?? []).filter((j) => j.type === 'render' && ['queued', 'running'].includes(j.status) && j.cardId).map((j) => j.cardId!)), [jobs]);
   const [selected, setSelected] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [urlText, setUrlText] = useState('');
   // Generate asks first (what will be made, for which cards) and Export shows the cards before the
   // download: both are their own screens, for the selected cards or for all of them
@@ -81,11 +83,14 @@ export function WorkspacePage() {
           <div className="mt-1 text-[13px] text-muted">{plural(list.length, 'card')} · {p.width} × {p.height} · Updated {ago(p.lastEditedAt)}</div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {p.sheetMode === 'rebuild' ? <Link to={`/p/${pid}/live`}><Button icon={<Columns2 className="size-3.5" />}>Live vs new</Button></Link> : null}
           <Button icon={<Download className="size-3.5" />} disabled={!list.length} onClick={() => go('export', selected)}>Export</Button>
           <Button variant="primary" icon={<Sparkles className="size-3.5" />} disabled={!list.length} onClick={() => go('generate', selected)}>Generate</Button>
           <Menu align="end" trigger={<IconButton label="More"><MoreHorizontal className="size-4" /></IconButton>}>
             <MenuItem icon={<EyeOff className="size-3.5" />} disabled={!list.length || firstLine.isPending} onSelect={() => firstLine.mutate(false)}>Hide the first line on all cards</MenuItem>
             <MenuItem icon={<Eye className="size-3.5" />} disabled={!list.length || firstLine.isPending} onSelect={() => firstLine.mutate(true)}>Show the first line on all cards</MenuItem>
+            <MenuSeparator />
+            <MenuItem icon={<Trash2 className="size-3.5" />} danger onSelect={() => setDeleting(true)}>Delete project…</MenuItem>
           </Menu>
         </div>
       </header>
@@ -105,6 +110,7 @@ export function WorkspacePage() {
         </Empty>
       )}
 
+      <DeleteProjectDialog project={p} open={deleting} onOpenChange={setDeleting} onDeleted={() => navigate('/', { replace: true })} />
       {selected.length ? <BatchBar project={p} selected={selected} onClear={() => setSelected([])} onGenerate={() => go('generate', selected)} onDownload={() => go('export', selected)} /> : null}
       {adding ? (
         <Dialog open onOpenChange={() => setAdding(false)} title="Add pages" description="One or more links. You'll see what was found before any card is made."
@@ -132,6 +138,7 @@ function CardTile({ c, aspect, updating, selected, selecting, onClick, onToggle 
       </div>
       <div className="flex items-center gap-2 px-3 py-2.5">
         <div className="min-w-0 flex-1 truncate text-[13px] font-medium" title={c.name}>{c.name}</div>
+        {c.sheetRow ? <span className="shrink-0 text-[11.5px] text-faint tabular-nums" title={`${c.sheetRow.file} · ${c.sheetRow.sheet}`}>Row {c.sheetRow.row}</span> : null}
         {c.status === 'needs_image' ? <span className="shrink-0 text-[11.5px] text-warn">No image</span> : null}
       </div>
     </div>

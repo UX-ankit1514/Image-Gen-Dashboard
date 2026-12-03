@@ -39,6 +39,9 @@ export const P = {
   device: (id: string) => `companionDevices/${id}`,
   pairing: (codeHash: string) => `pairingCodes/${codeHash}`,
   oauthState: (state: string) => `oauthStates/${state}`,
+  /** Cards an earlier run made (clean photo + how it was drawn): "keep the current image" rebuilds them. */
+  cardSources: 'cardSources',
+  cardSource: (id: string) => `cardSources/${id}`,
   audits: 'auditEvents',
   audit: (id: string) => `auditEvents/${id}`,
 };

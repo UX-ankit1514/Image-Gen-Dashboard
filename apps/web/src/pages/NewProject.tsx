@@ -6,15 +6,21 @@
  * the same card (Arnifi Light, Uploaded Image + Branding and Legal Services; Blank and Background
  * Only), so those differences moved to where they belong: layer switches, the size, and the AI photo
  * style. Uploaded images also get the arnifi.com listing preview.
+ *
+ * "Import from sheet" makes one card per row of an Excel or CSV file: the file is read and mapped in
+ * the browser (../sheet), then the rows are sent in small chunks; if one fails after its retries, the
+ * rest can be sent into the same project from here.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Clipboard, FileUp, FolderInput, Globe, Layers, Link2, PenSquare } from 'lucide-react';
+import { Clipboard, FileSpreadsheet, FileUp, FolderInput, Globe, Layers, Link2, PenSquare } from 'lucide-react';
 import { applyCustomGradient, buildRecipe, CardScene, LOOKS, PHOTO_STYLES, updateLayer, type LookId, type PhotoStyleId } from '@acs/renderer';
+import { sheetNaming } from '@acs/shared';
 import type { BackgroundLayer, CreateProjectBody, Design, InputType, LayerToggles, Scan, TextLayer } from '@acs/types';
 import { api } from '../lib/api';
+import { plural } from '../lib/format';
 import { builtinUrl } from '../lib/builtins';
 import { PageHeader } from '../shell/AppShell';
 import { Button, cx, Field, Input, Switch, Textarea } from '../ui';
@@ -23,10 +29,14 @@ import { LazyListingPreview, useLocalImages } from '../listing';
 import { FitWidth } from '../listing/ListingMock';
 import samplePhoto from '../listing/sample-photo.jpg';
 import { readLegacyFolder, type LegacyFolder } from './importLegacy';
+import { nameFromFile } from '../sheet/mapping';
+import { SheetImport, type SheetPlan } from '../sheet/SheetImport';
+import { newImportId, sendSheetRows, SheetImportError, type SheetUpload } from '../sheet/upload';
 
 const INPUTS: { value: InputType; label: string; icon: React.ReactNode; hint: string }[] = [
   { value: 'url', label: 'Webpage / section URL', icon: <Link2 className="size-4" />, hint: 'One Arnifi page, listing or service section.' },
   { value: 'urls', label: 'Multiple URLs', icon: <Globe className="size-4" />, hint: 'One link per line.' },
+  { value: 'sheet', label: 'Import from sheet', icon: <FileSpreadsheet className="size-4" />, hint: 'Excel or CSV. One card per row.' },
   { value: 'upload', label: 'Upload images', icon: <FileUp className="size-4" />, hint: 'PNG, JPG or WebP. One card per image.' },
   { value: 'screenshot', label: 'Paste screenshot', icon: <Clipboard className="size-4" />, hint: 'Paste from the clipboard.' },
   { value: 'import', label: 'Import existing folder', icon: <FolderInput className="size-4" />, hint: 'A folder from a previous card run (data.json + images/).' },
@@ -72,6 +82,9 @@ export function NewProjectPage() {
   const [files, setFiles] = useState<File[]>([]);
   const [shot, setShot] = useState<File | null>(null);
   const [folder, setFolder] = useState<LegacyFolder | null>(null);
+  const [sheet, setSheet] = useState<SheetPlan | null>(null);
+  // an import that stopped partway: the project exists, and the rest of its rows can still be sent
+  const [resume, setResume] = useState<SheetUpload | null>(null);
   const [look, setLook] = useState<LookId>('light');
   const [gradient, setGradient] = useState<GradientChoice | null>(null);
   const [photoStyle, setPhotoStyle] = useState<PhotoStyleId>('corporate');
@@ -92,7 +105,10 @@ export function NewProjectPage() {
       } catch { /* typing */ }
     }
     if (input === 'import' && folder) setName(folder.name);
-  }, [url, input, folder]);
+    if (input === 'sheet' && sheet) setName(nameFromFile(sheet.file));
+  }, [url, input, folder, sheet]);
+
+  const onSheetPlan = useCallback((p: SheetPlan | null) => { setSheet(p); setResume(null); }, []);
 
   // screenshots: paste anywhere on the page
   useEffect(() => {
@@ -133,10 +149,12 @@ export function NewProjectPage() {
     return { ...d, canvas: { ...d.canvas, background: '#5b6aa8' }, layers: d.layers.map((l) => (l.id in vis ? { ...l, visible: vis[l.id as keyof LayerToggles] } : l)) };
   }, [dim.width, dim.height, layers, gradient]);
 
-  const sampleText = { headline: name || 'Ireland Company Setup', subheading: 'Fast and efficient setup' };
+  // a sheet previews its first row's words
+  const firstRow = input === 'sheet' ? sheet?.rows[0] : undefined;
+  const sampleText = firstRow ? { headline: firstRow.heading, subheading: firstRow.subheading || 'Fast and efficient setup' } : { headline: name || 'Ireland Company Setup', subheading: 'Fast and efficient setup' };
   const uploading = input === 'upload' || input === 'screenshot';
   const preview = useMemo(() => designFor(look, uploading && local.length ? 'file:0' : 'sample:photo', uploading && local.length ? { headline: '', subheading: '' } : sampleText),
-    [designFor, look, uploading, local.length, sampleText.headline]); // eslint-disable-line react-hooks/exhaustive-deps
+    [designFor, look, uploading, local.length, sampleText.headline, sampleText.subheading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // uploads become cards with no text yet (the logo and look apply), so that's what the listing shows
   const listingItems = useMemo(() => local.map((img, i) => ({
@@ -146,14 +164,30 @@ export function NewProjectPage() {
 
   const ready = name.trim() && (look !== 'custom' || gradient) && (
     (input === 'url' && url.trim()) || (input === 'urls' && urls.trim()) || (input === 'upload' && files.length) ||
-    (input === 'screenshot' && shot) || (input === 'import' && folder?.records.length) || input === 'blank');
+    (input === 'screenshot' && shot) || (input === 'import' && folder?.records.length) || (input === 'sheet' && sheet?.rows.length) || input === 'blank');
+
+  const importRows = async (u: SheetUpload) => {
+    try {
+      await sendSheetRows(u, (done, total) => setProgress(`Creating cards · ${done} of ${total}`));
+    } catch (e) {
+      setResume({ ...u, done: e instanceof SheetImportError ? e.done : u.done });
+      throw e;
+    }
+    setResume(null);
+    // "keep the current image": the cards are rebuilt from their pages next; that screen shows live and new
+    return { to: sheet?.mode === 'rebuild' ? `/p/${u.projectId}/live` : `/p/${u.projectId}` };
+  };
 
   const create = useMutation({
     mutationFn: async () => {
+      if (input === 'sheet' && resume) return importRows(resume);
       const body: CreateProjectBody = {
         name: name.trim(), inputType: input, recipeId: lookDef.recipeId, width: dim.width, height: dim.height, layers, provider,
         gradient: look === 'custom' && gradient ? gradient : undefined, photoStyle: provider === 'none' ? undefined : photoStyle,
         urls: input === 'url' ? [url.trim()] : input === 'urls' ? urls.split(/\s+/).map((u) => u.trim()).filter(Boolean) : undefined,
+        // a sheet's images are named after their rows (its file name column, when it has one)
+        namingTemplate: input === 'sheet' && sheet ? sheetNaming(sheet.hasFileColumn) : undefined,
+        sheetMode: input === 'sheet' && sheet ? sheet.mode : undefined,
       };
       setProgress('Creating project');
       const { project, scan } = await api.post<{ project: { id: string }; scan: Scan | null }>('/projects', body);
@@ -171,6 +205,9 @@ export function NewProjectPage() {
         const { importFolder } = await import('./importLegacy');
         await importFolder(pid, folder, setProgress);
         return { to: `/p/${pid}` };
+      }
+      if (input === 'sheet' && sheet) {
+        return importRows({ projectId: pid, importId: newImportId(), file: sheet.file, sheet: sheet.sheet, rows: sheet.rows, done: 0 });
       }
       if (input === 'blank') {
         const card = await api.post<{ id: string }>(`/projects/${pid}/cards/blank`, { name: 'Untitled card', headline: name.trim(), subheading: '' });
@@ -220,6 +257,7 @@ export function NewProjectPage() {
                 </div>
               ) : null}
               {input === 'import' ? <FolderPicker folder={folder} onFolder={setFolder} /> : null}
+              {input === 'sheet' ? <SheetImport onPlan={onSheetPlan} firstLineOn={layers.subheading} onShowFirstLine={() => setLayers((t) => ({ ...t, subheading: true }))} /> : null}
             </div>
           </Step>
 
@@ -324,9 +362,16 @@ export function NewProjectPage() {
             </div>
             <div className="mt-3 text-[12px] text-muted"><span className="font-medium text-ink">{lookDef.name}.</span> {lookDef.description}</div>
             {look === 'custom' && !gradient ? <div className="mt-1 text-[12px] text-warn">Upload or pick a gradient in step 3.</div> : null}
-            <Button variant="primary" className="mt-4 w-full" disabled={!ready} loading={create.isPending} onClick={() => create.mutate()}>
-              {create.isPending ? progress ?? 'Creating…' : input === 'url' || input === 'urls' ? 'Create project and scan' : 'Create project'}
+            <Button variant="primary" className="mt-4 w-full" disabled={!ready} loading={create.isPending} onClick={() => create.mutate()} data-testid="create-project">
+              {create.isPending ? progress ?? 'Creating…' : input === 'url' || input === 'urls' ? 'Create project and scan'
+                : input === 'sheet' && resume ? `Import the other ${resume.rows.length - resume.done} rows`
+                : input === 'sheet' && sheet ? `Create project with ${plural(sheet.rows.length, 'card')}` : 'Create project'}
             </Button>
+            {input === 'sheet' && resume && !create.isPending ? (
+              <div className="mt-2 text-center text-[11.5px] text-muted" role="status">
+                {resume.done} of {resume.rows.length} cards were made. <Link to={`/p/${resume.projectId}`} className="font-medium text-ink hover:underline">Open the project</Link>
+              </div>
+            ) : null}
             {input === 'url' || input === 'urls' ? <div className="mt-2 text-center text-[11.5px] text-faint">Nothing is generated before you see what was found.</div> : null}
           </div>
         </aside>

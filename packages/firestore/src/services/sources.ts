@@ -62,7 +62,10 @@ export async function listPages(ctx: Ctx, projectId: string, scanId?: string) {
 // ---------------------------------------------------------------- assets (PRD §46)
 export async function listAssets(ctx: Ctx, projectId: string | null) {
   if (projectId) return ctx.db.query<Asset>(P.assets, { where: [['projectId', '==', projectId]], orderBy: [['createdAt', 'desc']], limit: 1000 });
-  return ctx.db.query<Asset>(P.assets, { where: [['projectId', '==', null]], limit: 500 });
+  // the brand library: logos, gradients, uploads. Earlier runs' clean photos (imported for "keep the
+  // current image") are global too, but they are not brand assets, so the library leaves them out
+  const all = await ctx.db.query<Asset>(P.assets, { where: [['projectId', '==', null]], limit: 5000 });
+  return all.filter((a) => a.source !== 'import').slice(0, 500);
 }
 
 export async function createAssetDoc(ctx: Ctx, a: Omit<Asset, 'id' | 'workspaceId' | 'createdAt'> & { id?: string }) {
@@ -92,7 +95,8 @@ export async function createExport(ctx: Ctx, projectId: string, body: ExportBody
   const rec: ExportRecord = {
     id: newId('exp'), projectId, scope: body.scope, format: body.format, scale: body.scale, cardIds: chosen.map((c) => c.id),
     includesUnapproved: 0, status: 'queued', jobId: null, zipKey: null, files,
-    options: { contactSheet: !!body.contactSheet, csv: !!body.csv, manifest: !!body.manifest, namingTemplate: body.namingTemplate || project.namingTemplate },
+    // a sheet project's ZIP always carries INDEX.csv: it is how each image is matched to its row
+    options: { contactSheet: !!body.contactSheet, csv: body.csv ?? project.inputType === 'sheet', manifest: !!body.manifest, namingTemplate: body.namingTemplate || project.namingTemplate },
     error: null, createdAt: t, completedAt: null,
   };
   const job = makeJob(ctx, { type: 'export', projectId, input: { exportId: rec.id } });
@@ -123,7 +127,7 @@ export interface InboxItem {
 }
 
 export async function buildInbox(ctx: Ctx) {
-  const projects = (await ctx.db.query<Project>(P.projects)).filter((p) => p.status !== 'archived');
+  const projects = (await ctx.db.query<Project>(P.projects)).filter((p) => p.status === 'active');
   const names = new Map(projects.map((p) => [p.id, p.name]));
   const items: InboxItem[] = [];
   for (const p of projects) {

@@ -25,6 +25,12 @@ export function withToggles(d: Design, t?: LayerToggles): Design {
 }
 
 export async function createProject(ctx: Ctx, body: CreateProjectBody) {
+  // "keep the current image": every card is rebuilt as the live Arnifi Light card it replaces, so the
+  // project's base is that card (1600 × 1000, every layer on) and the overrides stay small
+  if (body.inputType === 'sheet' && body.sheetMode === 'rebuild') {
+    body = { ...body, recipeId: 'arnifi-light', width: 1600, height: 1000, gradient: undefined,
+      layers: { background: true, gradient: true, logo: true, headline: true, subheading: true } };
+  }
   const recipe = await getRecipe(ctx, body.recipeId);
   if (!recipe) throw invalid('That template does not exist.');
   const t = nowIso();
@@ -43,8 +49,9 @@ export async function createProject(ctx: Ctx, body: CreateProjectBody) {
     id, workspaceId: ctx.ws, name: body.name.trim(), slug: slugify(body.name), description: body.description ?? '',
     recipeId: recipe.id, brief: body.brief ?? style?.brief ?? recipe.brief ?? '', negativeConstraints: style?.negativeConstraints ?? recipe.negativeConstraints ?? [],
     rules: [], defaults: diffOverrides(recipeBase, base), defaultsRev: rev.id, width: body.width, height: body.height,
-    status: 'active', provider: body.provider, namingTemplate: DEFAULT_NAMING, stats: { ...ZERO_STATS }, coverThumbs: [],
+    status: 'active', provider: body.provider, namingTemplate: body.namingTemplate || DEFAULT_NAMING, stats: { ...ZERO_STATS }, coverThumbs: [],
     exportStatus: 'none', lastExportAt: null, inputType: body.inputType, createdAt: t, updatedAt: t, lastEditedAt: t,
+    ...(body.inputType === 'sheet' ? { sheetMode: body.sheetMode ?? 'ai' } : {}),
   };
   await ctx.db.commit([
     { kind: 'create', path: P.project(id), data: project },
@@ -56,13 +63,15 @@ export async function createProject(ctx: Ctx, body: CreateProjectBody) {
 
 export async function getProject(ctx: Ctx, id: string) {
   const p = await ctx.db.get<Project>(P.project(id));
-  if (!p) throw notFound('project');
+  // a project being deleted is gone for everyone: nothing can open, change or add to it
+  if (!p || p.status === 'deleting') throw notFound('project');
   return p;
 }
 
 export async function listProjects(ctx: Ctx, includeArchived = false) {
   const all = await ctx.db.query<Project>(P.projects, { orderBy: [['lastEditedAt', 'desc']] });
-  return includeArchived ? all : all.filter((p) => p.status !== 'archived');
+  const live = all.filter((p) => p.status !== 'deleting');
+  return includeArchived ? live : live.filter((p) => p.status !== 'archived');
 }
 
 export async function updateProject(ctx: Ctx, id: string, patch: Partial<Project>) {

@@ -11,12 +11,16 @@ import type { ExportRecord, Job, Scan } from '@acs/types';
 import { chrome } from './env';
 import { runExport } from './jobs/export';
 import { ingest } from './jobs/ingest';
+import { deleteProject } from './jobs/deleteProject';
+import { rebuild } from './jobs/rebuild';
 import { render } from './jobs/render';
 
 const HANDLERS: Partial<Record<Job['type'], (ctx: ReturnType<typeof ctxOf>, job: Job) => Promise<Record<string, unknown>>>> = {
   ingest,
   render,
   export: runExport,
+  'sheet.rebuild': rebuild,
+  'project.delete': deleteProject,
 };
 
 /** The longest a Vercel function may run; a job or scan "running" past it (plus margin) was lost. */

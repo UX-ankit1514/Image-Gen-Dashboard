@@ -17,7 +17,10 @@ export interface GenerationContext {
   references?: { kind: 'approved' | 'rejected' | 'style' | 'direction'; note: string; file?: string }[];
   rejections?: Pick<Feedback, 'tags' | 'text' | 'createdAt'>[];
   originalPrompt?: string | null;
+  /** What the person asked for in this run ('' = follow the brief). */
   request: string;
+  /** The card's own request (a sheet row's image prompt): used when the run has none of its own. */
+  cardRequest?: string | null;
   width: number;
   height: number;
 }
@@ -50,6 +53,15 @@ export function describeDesign(d: Design) {
   return lines.join('\n');
 }
 
+/**
+ * What this card's photo is asked to show. A prompt written for the run is used for every card in it;
+ * without one, a card made from a sheet row uses that row's image prompt. Either way the brief, the
+ * page context and the rules around it still apply. '' means "a photo that fits the brief".
+ */
+export function effectiveRequest(c: Pick<GenerationContext, 'request' | 'cardRequest'>) {
+  return c.request.trim() || c.cardRequest?.trim() || '';
+}
+
 export function composeGenerationPrompt(c: GenerationContext) {
   const s: string[] = [];
   s.push(`SYSTEM CREATIVE RULES\n${SYSTEM_CREATIVE_RULES}`);
@@ -78,7 +90,7 @@ export function composeGenerationPrompt(c: GenerationContext) {
   }
   const neg = (c.project.negativeConstraints ?? []).map((n) => `- ${n}`).join('\n');
   if (neg) s.push(`NEGATIVE CONSTRAINTS\n${neg}`);
-  s.push(`USER REQUEST\n${c.request.trim() || `A new background for "${c.page?.h1 ?? c.project.name}" that fits the brief.`}`);
+  s.push(`USER REQUEST\n${effectiveRequest(c) || `A new background for "${c.page?.h1 || c.project.name}" that fits the brief.`}`);
   return s.join('\n\n');
 }
 

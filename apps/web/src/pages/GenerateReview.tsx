@@ -4,6 +4,10 @@
  * the brief and the photo style) or a prompt the person writes. Only the background photo is made; text,
  * logo and layout stay. A run can be cancelled; what was already made stays to choose from.
  *
+ * A run takes up to MAX_GENERATE_CARDS cards; a bigger set (a 400-row sheet) runs in turns, and "Next
+ * cards without a background" picks the next turn's cards. Cards made from a sheet row with an image
+ * prompt use it as their own request when the run follows the brief.
+ *
  * Results arrive card by card. Each card shows two images to choose from, Previous (the card as it
  * is) and Updated (the card with the new background); nothing changes until the choice is applied.
  * "Done" opens the final choice for every card and applies it, so leaving never silently drops the
@@ -17,7 +21,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/rea
 import { toast } from 'sonner';
 import { AlertTriangle, ArrowLeft, Ban, Check, ChevronDown, Loader2, LogIn, MonitorSmartphone, PauseCircle, RefreshCw, RotateCcw, Sparkles, SquareTerminal } from 'lucide-react';
 import { CardScene, replaceBackground } from '@acs/renderer';
-import type { Batch, Design, Job } from '@acs/types';
+import { MAX_GENERATE_CARDS, type Batch, type Design, type Job } from '@acs/types';
 import { api } from '../lib/api';
 import { builtinUrl } from '../lib/builtins';
 import { plural } from '../lib/format';
@@ -77,6 +81,7 @@ export function GenerateStartPage() {
   const { data: proj } = useProject(pid);
   const { data: cards, isLoading } = useCards(pid);
   const { data: conns, isLoading: connsLoading } = useConnections();
+  const { data: jobsView } = useJobs(pid);
   const provider = pickProvider(conns, proj?.project.provider ?? 'auto', 'imageGeneration');
   const chatgpt = conns?.connections.find((c) => c.provider === 'openai');
   const choice = proj?.project.provider ?? 'auto';
@@ -91,6 +96,11 @@ export function GenerateStartPage() {
   const brief = proj?.project.brief?.trim() ?? '';
   const text = prompt.trim();
   const toggle = (id: string) => setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+  const tooMany = chosen.length > MAX_GENERATE_CARDS;
+  const ownPrompts = chosen.filter((c) => c.imagePrompt).length;
+  // the next turn of a big set: cards still without a background that no run is already making one for
+  const making = useMemo(() => new Set((jobsView?.jobs ?? []).filter((j) => j.type === 'ai.image' && ['queued', 'preparing', 'running', 'paused'].includes(j.status) && j.cardId).map((j) => j.cardId!)), [jobsView]);
+  const waiting = list.filter((c) => c.status === 'needs_image' && !making.has(c.id));
 
   const start = useMutation({
     mutationFn: () => api.post<{ batchId: string | null }>('/ai/generate', {
@@ -103,7 +113,7 @@ export function GenerateStartPage() {
     },
     onError: (e) => toast.error(e.message),
   });
-  const blocker = !provider ? '' : !chosen.length ? 'Choose the cards to change' : mode === 'prompt' && !text ? 'Write the prompt' : '';
+  const blocker = !provider ? '' : !chosen.length ? 'Choose the cards to change' : tooMany ? `Choose up to ${MAX_GENERATE_CARDS} cards per run` : mode === 'prompt' && !text ? 'Write the prompt' : '';
 
   return (
     <div className="mx-auto max-w-[1180px] px-8 pb-24">
@@ -148,9 +158,10 @@ export function GenerateStartPage() {
       <div className="grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="How the new photos are described">
         <PromptMode selected={mode === 'brief'} onSelect={() => setMode('brief')} title="Follow my brief" testId="gen-mode-brief">
           {brief ? <>Each photo follows the brief you set for this project, shaped by the card’s own page: <span className="text-ink/80">“{brief.length > 150 ? `${brief.slice(0, 150)}…` : brief}”</span></> : 'Each photo is described from the card’s own page.'}
+          {ownPrompts ? <span className="mt-1 block text-ink/80" data-testid="gen-own-prompts">{ownPrompts === chosen.length ? 'Every chosen card has' : `${ownPrompts} of the chosen cards have`} an image prompt from the sheet; {ownPrompts === 1 ? 'it is that card’s' : 'each is that card’s'} request.</span> : null}
         </PromptMode>
         <PromptMode selected={mode === 'prompt'} onSelect={() => setMode('prompt')} title="Write my own prompt" testId="gen-mode-prompt">
-          You describe the photo you want. The same prompt is used for every card you choose.
+          You describe the photo you want. The same prompt is used for every card you choose{ownPrompts ? ', in place of the cards’ own image prompts' : ''}.
         </PromptMode>
       </div>
       {mode === 'prompt' ? (
@@ -167,10 +178,22 @@ export function GenerateStartPage() {
       <div className="mt-7 mb-3 flex items-center justify-between gap-3">
         <div className="text-[13px] font-semibold">Which cards should get a new background?</div>
         <div className="flex items-center gap-1">
+          {waiting.length && list.length > MAX_GENERATE_CARDS ? (
+            <Button size="sm" variant="ghost" onClick={() => setSelected(waiting.slice(0, MAX_GENERATE_CARDS).map((c) => c.id))} data-testid="gen-select-next">
+              Next {Math.min(waiting.length, MAX_GENERATE_CARDS)} without a background
+            </Button>
+          ) : null}
           <Button size="sm" variant="ghost" disabled={chosen.length === list.length} onClick={() => setSelected(list.map((c) => c.id))} data-testid="gen-select-all">Select all</Button>
           <Button size="sm" variant="ghost" disabled={!chosen.length} onClick={() => setSelected([])}>Clear</Button>
         </div>
       </div>
+      {tooMany ? (
+        <div className="mb-4 flex items-center gap-3 rounded-lg border border-[#ecd9b3] bg-warn-bg px-3.5 py-2.5 text-[13px] text-[#7a4f10]" data-testid="gen-too-many">
+          <AlertTriangle className="size-4 shrink-0" />
+          <span className="flex-1">A run makes up to {MAX_GENERATE_CARDS} backgrounds. Generate these in turns: start with {MAX_GENERATE_CARDS}, then come back for the rest.</span>
+          <Button size="sm" onClick={() => setSelected(chosen.slice(0, MAX_GENERATE_CARDS).map((c) => c.id))}>Keep the first {MAX_GENERATE_CARDS}</Button>
+        </div>
+      ) : null}
       {isLoading ? <div className="flex justify-center py-16"><Spinner /></div> : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-4">
           {list.map((c) => {

@@ -11,4 +11,7 @@ export * from './services/cards';
 export * from './services/batch';
 export * from './services/sources';
 export * from './services/importer';
+export * from './services/sheet';
 export * from './services/ai';
+export * from './services/rebuild';
+export * from './services/deleteProject';

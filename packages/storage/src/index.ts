@@ -32,6 +32,15 @@ export function variantKey(key: string, variant: 'thumb' | 'preview', ext: strin
   return key.replace(/\.[a-z0-9]+$/i, '') + `.${variant}.${ext}`;
 }
 
+/** One page of a ListObjectsV2 answer: the keys, and the token for the next page when there is one. */
+export function parseListXml(xml: string): { keys: string[]; next: string | null } {
+  const unxml = (t: string) => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n))).replace(/&amp;/g, '&');
+  const keys = [...xml.matchAll(/<Key>([\s\S]*?)<\/Key>/g)].map((m) => unxml(m[1]));
+  const truncated = /<IsTruncated>\s*true\s*<\/IsTruncated>/i.test(xml);
+  const next = xml.match(/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/)?.[1];
+  return { keys, next: truncated && next ? unxml(next) : null };
+}
+
 export class Storage {
   private aws: AwsClient;
 
@@ -76,6 +85,31 @@ export class Storage {
   async delete(key: string) {
     const res = await this.aws.fetch(this.url(key), { method: 'DELETE' });
     if (!res.ok && res.status !== 404) throw new Error(`storage delete ${key}: ${res.status}`);
+  }
+
+  /** Every key under a prefix (a project's folder), a thousand per request. */
+  async list(prefix: string): Promise<string[]> {
+    const keys: string[] = [];
+    let token: string | null = null;
+    do {
+      const u = new URL(`${this.cfg.endpoint.replace(/\/$/, '')}/${this.cfg.bucket}`);
+      u.searchParams.set('list-type', '2');
+      u.searchParams.set('prefix', prefix);
+      if (token) u.searchParams.set('continuation-token', token);
+      const res = await this.aws.fetch(u.toString(), { method: 'GET' });
+      if (!res.ok) throw new Error(`storage list ${prefix}: ${res.status} ${await res.text().catch(() => '')}`.slice(0, 300));
+      const page = parseListXml(await res.text());
+      keys.push(...page.keys);
+      token = page.next;
+    } while (token);
+    return keys;
+  }
+
+  /** Deletes many keys, a few at a time (single DELETEs work the same on R2, S3 and MinIO). */
+  async deleteMany(keys: string[], concurrency = 8) {
+    const queue = [...new Set(keys)];
+    const worker = async () => { for (let k = queue.shift(); k; k = queue.shift()) await this.delete(k); };
+    await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
   }
 
   /**

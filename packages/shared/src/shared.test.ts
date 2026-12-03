@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { friendly, hamming, matchUploads, renderName, sniffImage, uniqueNames } from './index';
+import { fileStem, friendly, hamming, matchUploads, renderName, sheetNaming, sniffImage, uniqueNames } from './index';
 
 describe('naming (PRD §69)', () => {
   it('default template', () => {
@@ -7,6 +7,13 @@ describe('naming (PRD §69)', () => {
       .toBe('ireland-company-setup-premium-registration-v4.png');
   });
   it('dedupes', () => expect(uniqueNames(['a.png', 'a.png', 'b.png'])).toEqual(['a.png', 'a-2.png', 'b.png']));
+  it('sheet cards: {file} is the sheet’s file name as typed (no extension), {row} the padded sheet row', () => {
+    expect(renderName(sheetNaming(true), { file: 'UAE_Mainland Setup.JPG', card: 'UAE Mainland', row: 14 }, 'jpg')).toBe('UAE_Mainland-Setup.jpg');
+    expect(renderName(sheetNaming(false), { card: 'UAE Golden Visa', row: 7 }, 'jpg')).toBe('007-uae-golden-visa.jpg');
+    expect(renderName('{row}-{card}', { card: 'Not from a sheet', row: '' }, 'png')).toBe('not-from-a-sheet.png');
+    expect(fileStem('../../etc/passwd')).toBe('etc-passwd');
+    expect(fileStem('Café Visa (v2).webp')).toBe('Cafe-Visa-v2');
+  });
 });
 
 describe('friendly errors (PRD §81)', () => {

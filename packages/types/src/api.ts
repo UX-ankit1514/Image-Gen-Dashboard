@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { Overrides } from './design';
 import { REJECT_TAGS } from './domain';
 import { GradientPatch, Scope } from './ai';
+import { SheetMode } from './rebuild';
 
 const name = z.string().trim().min(1).max(120);
 
@@ -15,7 +16,7 @@ export const LayerToggles = z.object({
 });
 export type LayerToggles = z.infer<typeof LayerToggles>;
 
-export const InputType = z.enum(['url', 'urls', 'upload', 'screenshot', 'import', 'blank']);
+export const InputType = z.enum(['url', 'urls', 'upload', 'screenshot', 'import', 'sheet', 'blank']);
 export type InputType = z.infer<typeof InputType>;
 
 export const CreateProjectBody = z.object({
@@ -33,6 +34,10 @@ export const CreateProjectBody = z.object({
   gradient: z.object({ assetId: z.string().min(1).max(64), mix: z.enum(['designed', 'tint', 'darken', 'soft']) }).optional(),
   /** Which built-in brief and rules AI image requests use (see PHOTO_STYLES). */
   photoStyle: z.enum(['corporate', 'documents', 'editorial']).optional(),
+  /** Export file names (NAMING_TOKENS); a sheet project names files after its rows. */
+  namingTemplate: z.string().trim().max(200).optional(),
+  /** A sheet project: "ai" makes new photos; "rebuild" keeps each row's page image and changes its name. */
+  sheetMode: SheetMode.optional(),
 });
 export type CreateProjectBody = z.infer<typeof CreateProjectBody>;
 
@@ -110,6 +115,9 @@ export const ExportBody = z.object({
   namingTemplate: z.string().max(200).optional(),
 });
 export type ExportBody = z.infer<typeof ExportBody>;
+
+/** One "Generate new backgrounds" run takes at most this many cards (larger sets run in turns). */
+export const MAX_GENERATE_CARDS = 200;
 
 export const PromptBody = z.object({
   cardId: z.string().optional(),

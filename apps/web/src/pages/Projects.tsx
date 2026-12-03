@@ -3,13 +3,14 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Archive, ArchiveRestore, Copy, Download, FolderOpen, MoreHorizontal, Pencil, Plus } from 'lucide-react';
+import { Archive, ArchiveRestore, Copy, Download, FolderOpen, MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { ago, plural } from '../lib/format';
 import { useDownload } from '../lib/download';
 import { useProjects } from '../lib/queries';
 import type { ProjectX } from '../lib/types';
 import { PageHeader } from '../shell/AppShell';
+import { DeleteProjectDialog } from '../components/DeleteProjectDialog';
 import { Button, Dialog, Empty, IconButton, Input, Menu, MenuItem, MenuSeparator, Segmented, cx } from '../ui';
 
 export function ProjectsPage() {
@@ -51,6 +52,7 @@ function ProjectCard({ p }: { p: ProjectX }) {
   const navigate = useNavigate();
   const { download } = useDownload();
   const [rename, setRename] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [name, setName] = useState(p.name);
   const refresh = () => qc.invalidateQueries({ queryKey: ['projects'] });
   const patch = useMutation({ mutationFn: (b: Record<string, unknown>) => api.patch(`/projects/${p.id}`, b), onSuccess: refresh, onError: (e) => toast.error(e.message) });
@@ -80,12 +82,14 @@ function ProjectCard({ p }: { p: ProjectX }) {
           {p.status === 'archived'
             ? <MenuItem icon={<ArchiveRestore className="size-3.5" />} onSelect={() => patch.mutate({ status: 'active' })}>Restore</MenuItem>
             : <MenuItem icon={<Archive className="size-3.5" />} onSelect={() => patch.mutate({ status: 'archived' })}>Archive</MenuItem>}
+          <MenuItem icon={<Trash2 className="size-3.5" />} danger onSelect={() => setDeleting(true)}>Delete…</MenuItem>
         </Menu>
       </div>
       <Dialog open={rename} onOpenChange={setRename} title="Rename project"
         footer={<><Button onClick={() => setRename(false)}>Cancel</Button><Button variant="primary" disabled={!name.trim()} onClick={() => { patch.mutate({ name: name.trim() }); setRename(false); }}>Save</Button></>}>
         <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} />
       </Dialog>
+      <DeleteProjectDialog project={p} open={deleting} onOpenChange={setDeleting} />
     </div>
   );
 }

@@ -66,7 +66,7 @@ subscription is never swapped for paid API usage.
 | `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm test` | domain flows against the emulator (versions, approval pointer, export safety, batch, project defaults, transactions) |
 | `npm run test:py` | the scanner on recorded Arnifi pages — legacy extractor output unchanged, change detection, SSRF blocks |
 | `npm run parity` | **the renderer gate**: 15 shipped cards rebuilt from their photos, 12 bit-identical, all ≤ 0.12/255 |
-| `npm run e2e` | PRD §102 end to end through the UI on a live Arnifi section (needs `npm run dev`) |
+| `npm run e2e` | PRD §102 end to end through the UI on a live Arnifi section, and Import from sheet with `tests/fixtures/listing-sheet.xlsx` (needs `npm run dev`) |
 | `npm run typecheck` | everything compiles |
 
 ## Layout
@@ -88,6 +88,47 @@ tools/import-legacy  bulk import of previous card runs into projects
 tests/e2e         Playwright (PRD §102)
 docs/             legacy-behavior · architecture · deploy · prd-traceability
 ```
+
+### Import from sheet
+
+New Project → **Import from sheet** makes one card per row of an `.xlsx`, `.xls` or `.csv` file. The file is
+read in the browser (SheetJS CE 0.20.3 from the SheetJS CDN, loaded only when a workbook is chosen; CSV
+needs no library). Columns are matched by header name and every match can be changed; only the heading is
+required. Cards start without a background, so **Generate** makes one per row (up to 200 per run); a row's
+image prompt becomes that card's request. Exports are named after the sheet's file name column (`{file}`),
+or `{row}-{card}` without one, and INDEX.csv lists each image's sheet row. The sample sheet is made by
+`node tests/fixtures/make-listing-sheet.mjs`.
+
+#### Keep the page's image, change the name
+
+For a sheet of renames (a Page URL column, and ideally a "Current Name" next to the "New Name"), choose
+**Keep the page's image, change the name**. For each row the studio reads the page, finds the image it shows
+(product pages keep it behind a Flight reference: `packages/scraper/src/flight.ts`), and looks up which earlier
+card that image is, by the file name the site kept. It rebuilds that old card from its clean photo and compares
+the rebuild with the live image at thumbnail size, so only a proven match is used. Then it builds the same card
+with the new heading: same photo, crop, gradient, logo, key line and position. **Live vs new** (`/p/:pid/live`)
+shows each live image next to its replacement. Images that aren't earlier cards (the old name is baked in and
+there is no clean photo) are listed for AI erase-and-retype. Rows whose name doesn't change are left out.
+
+The earlier cards come from the relight run (`~/Desktop/files/new images/_system`, one `sources.json` per page).
+Import them once per environment; it is safe to run again:
+
+```bash
+npm run import:relight                                   # local app
+npm run import:relight -- --url https://<deployment>     # another deployment
+```
+
+Cards with `stack: legacy` (109 of 379) were drawn in the system serif; they match the live images when
+rendered on a Mac, and differ slightly when rendered on Linux (Vercel).
+
+### Deleting a project
+
+Projects → a project's **⋯ → Delete…** (or **More → Delete project…** inside it). The project is hidden at
+once and a `project.delete` job removes its documents (cards, versions, feedback, pages, snapshots, revisions,
+changes, references, suggestions, assets, scans, batches, exports, jobs, activity) and every file in its storage
+folder (`packages/firestore/src/services/deleteProject.ts`). Images a duplicate still shows are handed to that
+duplicate instead; global assets and card sources are never touched. One `project.deleted` entry stays in the
+activity log.
 
 Read next: [docs/architecture.md](docs/architecture.md) · [docs/deploy.md](docs/deploy.md) ·
 [docs/prd-traceability.md](docs/prd-traceability.md) · [docs/legacy-behavior.md](docs/legacy-behavior.md)

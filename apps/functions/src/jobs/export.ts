@@ -15,6 +15,10 @@ import { resolverFor } from './resolve';
 
 const LEGACY_COLUMNS = ['file', 'headline', 'key_point', 'authority', 'country', 'est_time', 'price', 'page_url', 'source_photo', 'headline_source', 'key_line_source', 'photo_flag'];
 const EXTRA_COLUMNS = ['version', 'approved', 'status', 'width', 'height', 'card_id'];
+/** Cards made from a sheet: the row each image came from, so every file can be matched back to it. */
+const SHEET_COLUMNS = ['sheet_row', 'sheet_file_name', 'sheet', 'sheet_source'];
+/** "Keep the current image": what each new image replaces and how it was made. */
+const REBUILD_COLUMNS = ['replaces_live_image', 'old_heading', 'rebuild', 'match_with_live', 'rebuilt_from'];
 
 async function contactSheet(images: Buffer[], aspect: number) {
   // legacy render.contact_sheet: 6 columns of 520×325 on #0b0922, JPEG 88
@@ -68,6 +72,7 @@ export async function runExport(ctx: Ctx, job: Job) {
     project: project.name, card: x.card.name, version: x.version.number, n: i + 1,
     w: Math.round(x.design.canvas.width * rec.scale), h: Math.round(x.design.canvas.height * rec.scale),
     country: x.page?.country ?? '', status: x.approved ? 'approved' : x.card.status,
+    row: x.card.sheetRow?.row ?? '', file: x.card.sheetRow?.slug || x.card.name,
   }, ext)));
 
   const files: ExportRecord['files'] = [];
@@ -91,12 +96,18 @@ export async function runExport(ctx: Ctx, job: Job) {
       photo_flag: x.card.warnings.filter((w) => ['text_in_photo', 'possible_text', 'low_res', 'duplicate'].includes(w.code)).map((w) => w.code).join(' '),
       version: `v${x.version.number}`, approved: x.approved ? 'yes' : 'no', status: x.card.status,
       width: Math.round(x.design.canvas.width * rec.scale), height: Math.round(x.design.canvas.height * rec.scale), card_id: x.card.id,
+      sheet_row: x.card.sheetRow?.row ?? '', sheet_file_name: x.card.sheetRow?.slug ?? '', sheet: x.card.sheetRow?.sheet ?? '', sheet_source: x.card.sheetRow?.file ?? '',
+      replaces_live_image: x.card.rebuild?.liveImageUrl ?? '', old_heading: x.card.rebuild?.oldTitle ?? '', rebuild: x.card.rebuild?.status ?? '',
+      match_with_live: x.card.rebuild?.verifyMean ?? '', rebuilt_from: x.card.rebuild?.sourceFile ?? '',
     };
   });
   if (rec.options.csv) {
-    entries.push({ name: 'INDEX.csv', data: toCsv(rows, [...LEGACY_COLUMNS, ...EXTRA_COLUMNS]) });
-    entries.push({ name: 'links.txt', data: rows.map((r) => r.page_url).filter(Boolean).join('\n') + '\n' });
-    entries.push({ name: 'SOURCE-URLS.csv', data: toCsv(rows.map((r) => ({ file: r.file, page_url: r.page_url, headline: r.headline })), ['file', 'page_url', 'headline']) });
+    const fromSheet = rendered.some((x) => x.card.sheetRow);
+    entries.push({ name: 'INDEX.csv', data: toCsv(rows, [...LEGACY_COLUMNS, ...EXTRA_COLUMNS, ...(fromSheet ? SHEET_COLUMNS : []), ...(project.sheetMode === 'rebuild' ? REBUILD_COLUMNS : [])]) });
+    if (rows.some((r) => r.page_url)) {
+      entries.push({ name: 'links.txt', data: rows.map((r) => r.page_url).filter(Boolean).join('\n') + '\n' });
+      entries.push({ name: 'SOURCE-URLS.csv', data: toCsv(rows.map((r) => ({ file: r.file, page_url: r.page_url, headline: r.headline })), ['file', 'page_url', 'headline']) });
+    }
   }
   if (rec.options.contactSheet && rendered.length) {
     const aspect = rendered[0].design.canvas.width / rendered[0].design.canvas.height;
@@ -107,7 +118,7 @@ export async function runExport(ctx: Ctx, job: Job) {
       project: { id: project.id, name: project.name }, exportId, createdAt: rec.createdAt, format: rec.format, scale: rec.scale,
       scope: rec.scope, includesUnapproved: rec.includesUnapproved,
       files: rendered.map((x, i) => ({ file: names[i], card: x.card.name, cardId: x.card.id, version: x.version.number, versionId: x.version.id,
-        approved: x.approved, reason: x.version.reason, page: x.page?.url ?? null })),
+        approved: x.approved, reason: x.version.reason, page: x.page?.url ?? null, sheetRow: x.card.sheetRow ?? null })),
     }, null, 2) });
   }
   const zipBuf = await zip(entries);

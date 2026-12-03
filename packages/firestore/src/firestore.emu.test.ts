@@ -3,13 +3,15 @@
  *   FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npx vitest run packages/firestore
  */
 import { describe, expect, it } from 'vitest';
-import type { Asset, Card, Job, SourcePage, TextLayer } from '@acs/types';
+import { NO_CAPABILITIES, SheetRowInput, type Asset, type Card, type Job, type SourcePage, type TextLayer } from '@acs/types';
 import { RestDb } from './rest';
 import { inc } from './db';
 import { P } from './paths';
 import { ctxOf } from './services/context';
-import { createProject, getProject } from './services/projects';
-import { approveCard, commitVersion, createCardsFromPages, getCardBundle, rejectCard, restoreVersion, saveDraft } from './services/cards';
+import { createProject, getProject, updateProject } from './services/projects';
+import { createGenerateJobs } from './services/ai';
+import { approveCard, commitVersion, createCardsFromPages, getCardBundle, listCards, rejectCard, restoreVersion, saveDraft } from './services/cards';
+import { importSheetRows } from './services/sheet';
 import { runBatch } from './services/batch';
 import { createExport } from './services/sources';
 import { applyOverrides, diffOverrides, updateLayer } from '@acs/renderer';
@@ -151,4 +153,51 @@ d('firestore domain flows (emulator)', () => {
     await completeJob(db, again, { kind: 'images', assetIds: [] });
     expect(await db.get(P.batch(batch.id))).toMatchObject({ status: 'cancelled', completed: 2, cancelled: 3, total: 5 });
   });
+
+  it('sheet import: one card per row in chunks; a chunk sent again lands on the same cards', async () => {
+    await seedRecipes(ctx);
+    const layers = { background: true, gradient: true, logo: true, headline: true, subheading: false };
+    const project = await createProject(ctx, { name: 'Listing copy', inputType: 'sheet', recipeId: 'arnifi-light', width: 1600, height: 670, layers, provider: 'none', namingTemplate: '{file}' });
+    const rows = Array.from({ length: 150 }, (_, i) => SheetRowInput.parse({
+      row: i + 2, position: i + 1, heading: `Card ${i + 1}`, subheading: `Key line ${i + 1}`, country: 'United Arab Emirates', slug: `card-${i + 1}`, imagePrompt: i % 2 ? '' : `Photo for card ${i + 1}`,
+    }));
+    const chunk = (from: number, to: number) => ({ importId: 'emu00001', file: 'Listing copy.xlsx', sheet: 'Listings', rows: rows.slice(from, to), last: to === rows.length });
+    expect(await importSheetRows(ctx, project.id, chunk(0, 100))).toEqual({ created: 100, total: null });
+    expect(await importSheetRows(ctx, project.id, chunk(0, 100))).toEqual({ created: 100, total: null });   // a retry: nothing doubles
+    expect(await importSheetRows(ctx, project.id, chunk(100, 150))).toEqual({ created: 50, total: 150 });   // the last chunk counts
+    const cards = await listCards(ctx, project.id);
+    expect(cards.map((c) => c.order)).toEqual(rows.map((r) => r.position));
+    expect(new Set(cards.map((c) => c.status))).toEqual(new Set(['needs_image']));
+    expect(cards[0]).toMatchObject({ name: 'Card 1', imagePrompt: 'Photo for card 1', sheetRow: { file: 'Listing copy.xlsx', sheet: 'Listings', row: 2, slug: 'card-1' } });
+    expect((await getProject(ctx, project.id)).stats).toMatchObject({ total: 150, needsImage: 150 });
+    const b = await getCardBundle(ctx, project.id, cards[149].id);
+    expect(b.page).toMatchObject({ h1: 'Card 150', country: 'United Arab Emirates' });
+    expect((b.design.layers.find((l) => l.id === 'subheading') as TextLayer)).toMatchObject({ text: 'Key line 150', visible: false });
+    // a sheet project's export is named after the file name column and carries INDEX.csv
+    const exp = await createExport(ctx, project.id, { scope: 'all', format: 'jpg', scale: 1 });
+    expect(exp.options).toMatchObject({ csv: true, namingTemplate: '{file}' });
+    expect(exp.files).toHaveLength(150);
+    // rows only fill a project started from a sheet
+    const other = await createProject(ctx, { name: 'Links', inputType: 'url', recipeId: 'arnifi-light', width: 1600, height: 1000, layers, provider: 'none' });
+    await expect(importSheetRows(ctx, other.id, chunk(0, 1))).rejects.toThrow(/Import from sheet/);
+
+    // "Generate new backgrounds" on 200 of them (a ChatGPT companion online): each job asks for its
+    // row's image prompt when the run follows the brief, and for the run's prompt when one is written
+    const now = new Date().toISOString();
+    await db.set(P.device('dev_sheet'), { id: 'dev_sheet', name: 'Mac', platform: 'darwin', tokenHash: 'x', pairedAt: now, lastSeenAt: now, revokedAt: null, report: null });
+    await db.set(P.connection('openai'), { id: 'openai', provider: 'openai', mode: 'local-companion', status: 'connected', planLabel: 'ChatGPT plan', accountLabel: null,
+      capabilities: { ...NO_CAPABILITIES, imageGeneration: true, imageEditing: true, subscriptionBacked: true, localExecution: true }, deviceId: 'dev_sheet', cli: null, usageLimit: null, lastCheckedAt: now, updatedAt: now });
+    await updateProject(ctx, project.id, { provider: 'chatgpt' });
+    const run = cards.slice(0, 2).map((c) => c.id);
+    const brief = await createGenerateJobs(ctx, project.id, { cardIds: run, prompt: '', variations: 1, mode: 'generate', autoUse: false, review: true, urls: {} });
+    const meta = (j: Job) => (j.input as { meta: { cardId: string; request: string; composedPrompt: string } }).meta;
+    expect(brief.jobs.map((j) => [meta(j).cardId, meta(j).request])).toEqual([[run[0], 'Photo for card 1'], [run[1], '']]);
+    expect(meta(brief.jobs[0]).composedPrompt.endsWith('USER REQUEST\nPhoto for card 1')).toBe(true);
+    expect(meta(brief.jobs[1]).composedPrompt.endsWith('USER REQUEST\nA new background for "Card 2" that fits the brief.')).toBe(true);
+    const own = await createGenerateJobs(ctx, project.id, { cardIds: run, prompt: 'Dubai skyline at dusk', variations: 1, mode: 'generate', autoUse: false, review: true, urls: {} });
+    expect(own.jobs.map((j) => meta(j).request)).toEqual(['Dubai skyline at dusk', 'Dubai skyline at dusk']);
+    const big = await createGenerateJobs(ctx, project.id, { cardIds: cards.slice(0, 150).map((c) => c.id), prompt: '', variations: 1, mode: 'generate', autoUse: false, review: true, urls: {} });
+    expect(big.jobs.map((j) => j.cardId)).toEqual(cards.slice(0, 150).map((c) => c.id));   // in the order asked, though read in parallel
+    expect(big.jobs.filter((j) => meta(j).request).length).toBe(75);
+  }, 120_000);
 });

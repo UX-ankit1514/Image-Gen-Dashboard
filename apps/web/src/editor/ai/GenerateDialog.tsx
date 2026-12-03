@@ -163,7 +163,9 @@ export function GenerateDialog({ open, onOpenChange, projectId, cardIds, initial
         </div>
       ) : phase === 'form' ? (
         <div className="flex flex-col gap-4">
-          <Field label="Instruction" hint="Optional. Leave empty to generate from the page and brief alone.">
+          <Field label="Instruction" hint={single && cardBundle?.card.imagePrompt && mode === 'generate'
+            ? `Optional. Leave empty to use this card’s image prompt from the sheet: “${cardBundle.card.imagePrompt.length > 120 ? `${cardBundle.card.imagePrompt.slice(0, 120)}…` : cardBundle.card.imagePrompt}”`
+            : 'Optional. Leave empty to generate from the page and brief alone.'}>
             <Textarea rows={3} autoFocus value={prompt} onChange={(e) => setPrompt(e.target.value)}
               placeholder={mode === 'edit' ? 'Remove the building; keep the desk and the light.' : 'A premium still life showing an Irish business incorporation document.'} />
           </Field>

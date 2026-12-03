@@ -17,6 +17,7 @@ import { SettingsPage } from './pages/Settings';
 import { NotFound } from './pages/NotFound';
 import { GenerateReviewPage, GenerateStartPage } from './pages/GenerateReview';
 import { ExportPage } from './pages/ExportPage';
+import { LiveComparePage } from './pages/LiveCompare';
 
 const router = createBrowserRouter([
   { path: '/p/:pid/c/:cid', element: <EditorPage /> },
@@ -30,6 +31,7 @@ const router = createBrowserRouter([
       { path: '/p/:pid/generate', element: <GenerateStartPage /> },
       { path: '/p/:pid/generate/:bid', element: <GenerateReviewPage /> },
       { path: '/p/:pid/export', element: <ExportPage /> },
+      { path: '/p/:pid/live', element: <LiveComparePage /> },
       { path: '/connections', element: <ConnectionsPage /> },
       // retired pages: old links land on the projects
       ...['/review', '/assets', '/templates', '/exports'].map((path) => ({ path, element: <Navigate to="/" replace /> })),

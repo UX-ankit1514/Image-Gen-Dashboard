@@ -30,7 +30,7 @@ export function SettingsPage() {
         <Field label="Export downloads as" hint="JPG is the smallest file. PNG is lossless.">
           <Segmented value={format} onChange={(exportFormat) => save.mutate({ exportFormat })} options={[{ value: 'jpg', label: 'JPG' }, { value: 'png', label: 'PNG' }, { value: 'webp', label: 'WebP' }]} />
         </Field>
-        <Field label="File names" hint="{project}-{card}-{version} · also {n} {w} {h} {country}">
+        <Field label="File names" hint="{project}-{card}-{version} · also {n} {w} {h} {country}, and for cards from a sheet {row} {file}">
           <Input value={naming} onChange={(e) => setNaming(e.target.value)}
             onBlur={() => { const v = naming.trim(); if (v && v !== settings?.namingTemplate) save.mutate({ namingTemplate: v }); }}
             onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />

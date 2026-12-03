@@ -49,7 +49,7 @@ export function ExportPage() {
         <div className="min-w-0">
           <h1 className="text-[24px] font-semibold tracking-tight">Export</h1>
           <div className="mt-1 text-[13px] text-muted">
-            {plural(ready.length, 'card')} · {format}{p ? ` · ${p.width} × ${p.height}` : ''} · {ready.length === 1 ? 'one image' : 'one ZIP of images'}, saved by your browser
+            {plural(ready.length, 'card')} · {format}{p ? ` · ${p.width} × ${p.height}` : ''} · {ready.length === 1 ? 'one image' : p?.inputType === 'sheet' ? 'one ZIP of images with INDEX.csv (each image’s sheet row)' : 'one ZIP of images'}, saved by your browser
           </div>
         </div>
         <Button variant="primary" icon={busy ? undefined : <Download className="size-4" />} loading={busy} disabled={!ready.length} onClick={() => void run()} data-testid="export-run">
