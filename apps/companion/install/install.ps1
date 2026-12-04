@@ -43,9 +43,9 @@
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
     # ---- Node.js 22 or newer: the one this PC has, else a private copy for the helper alone
-    $private = Join-Path $app 'node\node.exe'
+    $ownNode = Join-Path $app 'node\node.exe'
     $node = $null
-    if ((Test-Path $private) -and (Test-Node $private)) { $node = $private }
+    if ((Test-Path $ownNode) -and (Test-Node $ownNode)) { $node = $ownNode }
     if (-not $node -and -not $env:ACS_PRIVATE_NODE) {
       $found = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
       if ($found -and (Test-Node $found.Source)) { $node = $found.Source }
@@ -72,8 +72,8 @@
       $nodeDir = Join-Path $app 'node'
       if (Test-Path $nodeDir) { Remove-Item $nodeDir -Recurse -Force }
       Move-Item (Join-Path $tmp ($file -replace '\.zip$', '')) $nodeDir
-      if (-not (Test-Node $private)) { throw 'ACS: Node.js does not run on this PC. Install Windows updates, then paste the command again.' }
-      $node = $private
+      if (-not (Test-Node $ownNode)) { throw 'ACS: Node.js does not run on this PC. Install Windows updates, then paste the command again.' }
+      $node = $ownNode
     }
     Say ('[ok] Node.js ' + (& $node --version | Out-String).Trim())
 
@@ -100,7 +100,7 @@
       'if exist "%~dp0node\node.exe" set "PATH=%~dp0node;%PATH%"',
       'rem the newest helper from the website on each start; the copy already here when that fails',
       'if not defined ACS_NO_UPDATE (',
-      "  curl.exe -fsSL --max-time 20 -o "".update.mjs"" ""$site/helper/creative-studio-helper.mjs"" >nul 2>nul && findstr /b /c:""// creative-studio-helper bundle"" "".update.mjs"" >nul 2>nul && move /y "".update.mjs"" ""creative-studio-helper.mjs"" >nul",
+      "  curl.exe -fsSL --max-time 20 -o "".update.mjs"" ""$site/helper/creative-studio-helper.mjs"" >nul 2>nul && findstr /b /l /c:""// creative-studio-helper bundle"" "".update.mjs"" >nul 2>nul && move /y "".update.mjs"" ""creative-studio-helper.mjs"" >nul",
       '  if exist ".update.mjs" del /q ".update.mjs"',
       ')',
       '"%NODE%" "%~dp0creative-studio-helper.mjs" connect %*',
@@ -114,8 +114,7 @@
 
     Write-Host ''
     Write-Host '  Starting the helper. Leave this window open while you use Creative Studio.'
-    $env:ACS_NO_UPDATE = '1'
-    try { & $node $helper connect $line --from-website } finally { Remove-Item Env:ACS_NO_UPDATE -ErrorAction SilentlyContinue }
+    & $node $helper connect $line --from-website
   } catch {
     $message = "$($_.Exception.Message)"
     Write-Host ''

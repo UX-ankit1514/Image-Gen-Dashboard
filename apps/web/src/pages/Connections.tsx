@@ -366,7 +366,8 @@ export function ConnectChatGpt({ onClose }: { onClose: () => void }) {
   const device = view?.companion.devices.find((d) => d.lastSeenAt && Date.now() - Date.parse(d.lastSeenAt) < 3 * 60_000) ?? view?.companion.devices[0];
   const noCli = online && device?.codexInstalled === false;
   const connected = openai?.status === 'connected';
-  const signedIn = openai?.cli?.authMethod === 'ChatGPT';
+  // what the last helper reported; it only describes this computer once the helper is known to be here
+  const signedIn = openai?.cli?.authMethod === 'ChatGPT' && (here || online);
   // a helper started from this dialog, by the link or the install command, signs in by itself
   const selfSignIn = helper.launchedAt !== null || (!onlineAtOpen && !here);
   const s = openai?.signIn ?? null;

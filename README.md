@@ -27,32 +27,39 @@ open http://localhost:5173
 
 ### Connect your AI subscriptions (optional)
 
-AI Connections → **Sign in with ChatGPT** opens the helper app in a Terminal window on your Mac or
-Windows PC (this project folder and Node.js are needed there). The browser asks to open "Creative
-Studio Helper" once; tick "Always allow". The helper connects itself to the site (it asks y/n first for a
-site it hasn't seen), runs ChatGPT's own sign-in in your browser when Codex isn't signed in yet (and
-offers to install Codex when it's missing), then stays open and makes the images. Leave the window open.
-The Generate page has the same button when no image AI is ready.
+AI Connections → **Sign in with ChatGPT** works on any Mac or Windows PC, with nothing to send
+anyone: no project folder, no file.
 
-The button works through a `creative-studio://` link that the helper sets up the first time it runs
-(`~/Applications/Creative Studio Helper.app` on Mac, a per-user registry entry on Windows). If nothing
-opens on a new computer, use "Nothing opened?" in the dialog once:
+- **First time on a computer**, the dialog shows one command with a one-time connect code in it
+  (Terminal on Mac, PowerShell on Windows). It downloads the helper from the site's `/helper/`
+  (`curl … /helper/install.sh | bash` or `irm … /helper/install.ps1 | iex`) into
+  `~/.arnifi-companion/app`, plus a private Node.js only when the computer has no Node 22+. No admin
+  password. Then the helper starts in that window: it connects to the site, installs ChatGPT's tool
+  (the Codex CLI) into `~/.arnifi-companion/tools` when it's missing, opens ChatGPT's own sign-in page
+  in the browser and stays open to make the images. The launcher it leaves there updates the helper
+  from the site on every start.
+- **After that**, the button opens the helper by itself through a `creative-studio://` link that the
+  helper sets up (`~/Applications/Creative Studio Helper.app` on Mac, a per-user registry entry on
+  Windows). The browser asks to open "Creative Studio Helper" once; tick "Always allow". Leave the
+  window open. A browser can't tell whether that link opens anything, so the dialog leads with the
+  install command until it has seen the helper work from that browser ("Already set up on this
+  computer?" opens it right away).
 
-1. Copy the connect code.
-2. Double-click `Creative Studio Helper.command` (Mac) or `Creative Studio Helper.bat` (Windows).
-3. Paste the code when it asks and press Enter. Leave the window open.
+The Generate page has the same button when no image AI is ready. The helper itself is built from
+`apps/companion` into one file by `npm run build:helper` (the Vercel build does it too).
 
-From then on the button opens the helper by itself. Prefer a terminal?
+Working on this project, you can also run the helper from the repository:
 
 ```bash
 npm run companion -- connect "http://localhost:5173/#123456"   # pair with the code from the website, then run
 npm run companion                                              # run (already paired)
-npm run companion -- link                                      # set the creative-studio:// link up again (unlink removes it)
+npm run companion -- link                                      # point the creative-studio:// link at this repository (unlink removes it)
 ```
 
 Only one helper runs per computer; a second one says so and leaves. Windows support (finding `claude`
 and `codex`, npm `.cmd` shims, stopping a cancelled job) is covered by unit tests but has not been run on
-a real Windows PC yet, and neither has opening the helper from the website on Windows.
+a real Windows PC yet, and neither have the Windows install command and opening the helper from the
+website on Windows. The Mac install command has been run end to end (with and without Node.js).
 
 The companion runs the official `claude` (Claude Code, signed in with Claude Pro/Max) and `codex`
 (signed in with ChatGPT) CLIs. It refuses API-key sign-ins and strips API keys from the environment, so a
