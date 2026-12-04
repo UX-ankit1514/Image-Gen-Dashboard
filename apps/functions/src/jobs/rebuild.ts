@@ -81,7 +81,9 @@ async function rebuildOne(ctx: Ctx, projectId: string, card: Card, sources: Card
     liveUrl = liveImageOf(html, detail);
     if (liveUrl) {
       liveBytes = (await safeFetch(liveUrl, { maxBytes: MAX_REMOTE_BYTES })).bytes;
-      liveAssetId = await keepLiveImage(ctx, projectId, liveUrl, liveBytes, card.name);
+      // checked again and the page still shows the same image: the copy kept last time serves
+      liveAssetId = card.rebuild?.liveAssetId && card.rebuild.liveImageUrl === liveUrl ? card.rebuild.liveAssetId
+        : await keepLiveImage(ctx, projectId, liveUrl, liveBytes, card.name);
     }
   } catch (err) {
     console.error(`rebuild ${card.id}: reading ${url} failed`, err);

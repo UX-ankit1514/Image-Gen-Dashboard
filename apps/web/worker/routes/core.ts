@@ -6,7 +6,7 @@ import {
   createProject, duplicateCard, duplicateProject, getCard, getCardBundle, getProject, getRecipe, getRevision, getScan,
   listAssets, listCards, listExports, listPages, listProjects, listRecipes, listScans, listVersions, P, queueIngest,
   recentAudit, recomputeStats, rejectCard, renameCard, restoreVersion, retryFailed, retryJob, runBatch, saveDraft,
-  seedRecipes, setCardStatus, startScan, updateProject, createAssetDoc, importLegacyRecords, importSheetRows, chooseProvider, enqueue, cardSourceSummary, upsertCardSources, requestProjectDelete, type RecipeDoc,
+  seedRecipes, setCardStatus, startScan, updateProject, createAssetDoc, importLegacyRecords, importSheetRows, chooseProvider, enqueue, cardSourceSummary, upsertCardSources, requestProjectDelete, recheckRebuild, type RecipeDoc,
 } from '@acs/firestore';
 import { DIMENSION_PRESETS, GRADIENT_PRESETS, RECIPES } from '@acs/renderer';
 import { analysisTask } from '@acs/providers';
@@ -218,6 +218,12 @@ core.post('/card-sources', async (c) => {
   const photos = await ctx.db.getMany<Asset>([...new Set(b.records.map((r) => r.photoAssetId))].map((id) => P.asset(id)));
   if (photos.some((a) => !a)) throw invalid('A clean photo for these records is not in the library. Upload it first.');
   return c.json(await upsertCardSources(ctx, b.records), 201);
+});
+
+/** "Check again" on Live vs new: rows read from their pages again (all that didn't rebuild, or the given ones). */
+core.post('/projects/:pid/rebuild', async (c) => {
+  const b = await body(c, z.object({ cardIds: z.array(z.string().max(64)).max(5000).optional() }));
+  return c.json(await recheckRebuild(ctxFor(c.env), c.req.param('pid'), b.cardIds), 202);
 });
 
 core.get('/projects/:pid/cards/:cid', async (c) => {

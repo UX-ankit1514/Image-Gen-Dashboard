@@ -12,10 +12,16 @@
  * and compares lives in apps/functions/src/jobs/rebuild.ts.
  */
 import { designFromLegacy, type LegacyCard } from '@acs/renderer';
-import { nowIso } from '@acs/shared';
-import type { CardSource, CardSourceInput, Design, RebuildInfo } from '@acs/types';
+import { invalid, nowIso } from '@acs/shared';
+import type { Card, CardSource, CardSourceInput, Design, RebuildInfo } from '@acs/types';
+import { commitAll, type WriteOp } from '../db';
 import { P } from '../paths';
 import type { Ctx } from './context';
+import { makeJob } from './jobs';
+import { getProject } from './projects';
+
+/** Cards per "keep the current image" job: each reads a page, compares and renders (≈ 5 s a card). */
+export const REBUILD_PER_JOB = 4;
 
 // ---------------------------------------------------------------- matching a live image to a source
 
@@ -116,4 +122,30 @@ export async function cardSourceSummary(ctx: Ctx) {
   const pages: Record<string, number> = {};
   for (const s of all) pages[s.page] = (pages[s.page] ?? 0) + 1;
   return { count: all.length, photos: new Set(all.map((s) => s.photoSha)).size, pages, sources: all.map((s) => ({ id: s.id, photoSha: s.photoSha, photoAssetId: s.photoAssetId })) };
+}
+
+// ---------------------------------------------------------------- checking again
+
+/**
+ * "Check again": rows are read from their pages again, e.g. after the earlier cards were imported, a
+ * page's image was replaced or a link fixed in the sheet. Without ids, every row that didn't become a
+ * rebuilt card; with ids, those rows (a rebuilt one is rebuilt again as its next version). The live
+ * image already kept is reused when the page still shows it.
+ */
+export async function recheckRebuild(ctx: Ctx, projectId: string, cardIds?: string[]) {
+  const project = await getProject(ctx, projectId);
+  if (project.sheetMode !== 'rebuild') throw invalid('Only a project that keeps each page’s image can be checked again.');
+  const want = cardIds?.length ? new Set(cardIds) : null;
+  const cards = (await ctx.db.query<Card>(P.cards(projectId))).filter((c) => c.status !== 'archived' && c.rebuild && c.rebuild.status !== 'pending'
+    && (want ? want.has(c.id) : c.rebuild.status !== 'rebuilt'));
+  const t = nowIso();
+  const ops: WriteOp[] = cards.map((c) => ({ kind: 'update', path: P.card(projectId, c.id), data: {
+    rebuild: { ...c.rebuild!, status: 'pending', note: 'Reading the live page again', checkedAt: t }, warnings: [], updatedAt: t } }));
+  cards.sort((a, b) => a.order - b.order);
+  for (let i = 0; i < cards.length; i += REBUILD_PER_JOB) {
+    const job = makeJob(ctx, { type: 'sheet.rebuild', projectId, input: { projectId, cardIds: cards.slice(i, i + REBUILD_PER_JOB).map((c) => c.id) } });
+    ops.push({ kind: 'create', path: P.job(job.id), data: job });
+  }
+  await commitAll(ctx.db, ops);
+  return { queued: cards.length };
 }

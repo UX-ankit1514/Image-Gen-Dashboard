@@ -18,10 +18,7 @@ import { keyLineOf } from './cards';
 import type { Ctx } from './context';
 import { getProject, getRevision, recomputeStats } from './projects';
 import { makeJob } from './jobs';
-import { rebuildInfo } from './rebuild';
-
-/** Cards per "keep the current image" job: each reads a page, compares and renders (≈ 5 s a card). */
-export const REBUILD_PER_JOB = 4;
+import { REBUILD_PER_JOB, rebuildInfo } from './rebuild';
 
 /** A stable id from the import and the row: the same row sent again maps to the same document. */
 export async function sheetDocId(prefix: string, key: string) {

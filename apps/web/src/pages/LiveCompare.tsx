@@ -5,8 +5,9 @@
  */
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, Download, ExternalLink, Loader2 } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { AlertTriangle, ArrowLeft, Download, ExternalLink, Loader2, RefreshCw } from 'lucide-react';
 import { REBUILD_EXACT, type RebuildInfo } from '@acs/types';
 import { api } from '../lib/api';
 import { plural } from '../lib/format';
@@ -67,6 +68,21 @@ export function LiveComparePage() {
   const shown = filter === 'all' ? list : list.filter((c) => groupOf(c.rebuild) === filter);
   const ready = list.filter((c) => c.rebuild?.status === 'rebuilt');
 
+  // the earlier cards this site knows: without them no live image can be matched to its clean photo
+  const sources = useQuery({ queryKey: ['card-sources'], queryFn: () => api.get<{ count: number }>('/card-sources'), staleTime: 60_000 });
+  const noSources = sources.data?.count === 0;
+  const qc = useQueryClient();
+  const recheck = useMutation({
+    mutationFn: (cardIds?: string[]) => api.post<{ queued: number }>(`/projects/${pid}/rebuild`, cardIds ? { cardIds } : {}),
+    onSuccess: (r) => {
+      toast.success(r.queued ? `Checking ${plural(r.queued, 'row')} again` : 'Nothing to check again');
+      qc.invalidateQueries({ queryKey: ['cards', pid] });
+      qc.invalidateQueries({ queryKey: ['jobs', pid] });
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const notRebuilt = counts.erase + counts.missing;
+
   if (proj && proj.project.sheetMode !== 'rebuild') {
     return <Empty icon={<AlertTriangle className="size-7" />} title="This project makes new photos" action={<Link to={`/p/${pid}`}><Button>Open the project</Button></Link>}>Live vs new is for projects that keep each page’s image and change its name.</Empty>;
   }
@@ -88,10 +104,31 @@ export function LiveComparePage() {
             {pending ? <span className="inline-flex items-center gap-1"><Loader2 className="size-3 animate-spin" />{counts.pending ? `reading ${plural(counts.pending, 'page')}` : 'rendering'}</span> : null}
           </div>
         </div>
-        <Button icon={<Download className="size-3.5" />} disabled={!ready.length} onClick={() => navigate(`/p/${pid}/export?cards=${ready.map((c) => c.id).join(',')}`)}>
-          Export {ready.length ? plural(ready.length, 'rebuilt card') : ''}
-        </Button>
+        <div className="flex shrink-0 items-center gap-2">
+          {notRebuilt ? (
+            <Button icon={<RefreshCw className="size-3.5" />} loading={recheck.isPending} disabled={pending} onClick={() => recheck.mutate(undefined)} data-testid="recheck-all"
+              title="Read these rows’ pages again, e.g. after importing the earlier cards or fixing a link">
+              Check {plural(notRebuilt, 'row')} again
+            </Button>
+          ) : null}
+          <Button icon={<Download className="size-3.5" />} disabled={!ready.length} onClick={() => navigate(`/p/${pid}/export?cards=${ready.map((c) => c.id).join(',')}`)}>
+            Export {ready.length ? plural(ready.length, 'rebuilt card') : ''}
+          </Button>
+        </div>
       </header>
+
+      {noSources && notRebuilt ? (
+        <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-[#ecd9b3] bg-warn-bg px-3.5 py-3 text-[13px] leading-relaxed text-[#7a4f10]" data-testid="no-sources">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+          <div>
+            <div className="font-medium">This site has no earlier cards yet, so no live image can be matched to its clean photo.</div>
+            <div>
+              That’s why every row says AI erase-and-retype. Import the earlier cards once, from the computer that has the relight run:{' '}
+              <code className="rounded bg-white/70 px-1 py-0.5 text-[12px]">npm run import:relight -- --url {window.location.origin}</code>. Then click Check again.
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {list.length > 1 ? (
         <Segmented size="sm" className="mb-4 whitespace-nowrap" value={filter} onChange={(v) => setFilter(v)} options={[
@@ -104,14 +141,15 @@ export function LiveComparePage() {
         <Empty title="No cards yet">The rows are still being imported.</Empty>
       ) : (
         <div className="flex flex-col gap-4" data-testid="live-rows">
-          {shown.map((c) => <Row key={c.id} pid={pid} c={c} live={c.rebuild?.liveAssetId ? liveById.get(c.rebuild.liveAssetId) ?? null : null} />)}
+          {shown.map((c) => <Row key={c.id} pid={pid} c={c} live={c.rebuild?.liveAssetId ? liveById.get(c.rebuild.liveAssetId) ?? null : null}
+            onRecheck={() => recheck.mutate([c.id])} rechecking={recheck.isPending} />)}
         </div>
       )}
     </div>
   );
 }
 
-function Row({ pid, c, live }: { pid: string; c: CardX; live: AssetX | null }) {
+function Row({ pid, c, live, onRecheck, rechecking }: { pid: string; c: CardX; live: AssetX | null; onRecheck: () => void; rechecking: boolean }) {
   const r = c.rebuild;
   const g = groupOf(r);
   const liveSrc = live?.previewUrl ?? live?.url ?? null;
@@ -124,6 +162,11 @@ function Row({ pid, c, live }: { pid: string; c: CardX; live: AssetX | null }) {
         <Badge tone={GROUP[g].tone}>{g === 'pending' ? <Loader2 className="size-3 animate-spin" /> : null}{GROUP[g].label}</Badge>
         <span className="flex-1" />
         {r?.liveImageUrl ? <a href={r.liveImageUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[12px] text-muted hover:text-ink">Live file <ExternalLink className="size-3" /></a> : null}
+        {r && r.status !== 'pending' ? (
+          <button type="button" disabled={rechecking} onClick={onRecheck} className="inline-flex items-center gap-1 text-[12px] text-muted hover:text-ink disabled:opacity-50" data-testid={`recheck-${c.id}`}>
+            <RefreshCw className="size-3" />Check again
+          </button>
+        ) : null}
         <Link to={`/p/${pid}/c/${c.id}`} className="text-[12px] font-medium text-ink hover:underline">Open card</Link>
       </div>
       <div className="grid grid-cols-2 gap-3">
