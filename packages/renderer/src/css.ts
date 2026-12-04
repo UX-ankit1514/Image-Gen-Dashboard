@@ -46,8 +46,11 @@ export function photoFilter(a: BackgroundLayer['adjust']) {
 export const FONT_STACKS: Record<string, string> = {
   Lora: 'Lora, serif',
   Inter: 'Inter, sans-serif',
-  serif: 'serif',
-  'sans-serif': 'sans-serif',
+  // cards drawn in the system fonts (relight `stack: legacy`): Times and Helvetica where they exist (macOS,
+  // so those cards stay pixel-identical), their metric-compatible stand-ins Tinos and Arimo where they don't
+  // (Linux, where Vercel renders: there "serif" fell back to a sans and headings changed shape and width)
+  serif: 'Times, Tinos, serif',
+  'sans-serif': 'Helvetica, Arimo, sans-serif',
   Georgia: 'Georgia, serif',
   'Helvetica Neue': '"Helvetica Neue", Helvetica, Arial, sans-serif',
 };

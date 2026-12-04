@@ -14,6 +14,7 @@ import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build as bundle } from 'esbuild';
 import { build as viteBuild } from 'vite';
+import { buildHelper } from '../../companion/scripts/build-helper.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const repo = join(root, '..', '..');
@@ -28,6 +29,9 @@ process.env.ACS_TARGET = 'vercel';
 rmSync(out, { recursive: true, force: true });
 rmSync(join(root, 'dist'), { recursive: true, force: true });
 
+// the helper app any computer installs from the website (/helper/install.sh, /helper/install.ps1);
+// public/ is copied into the static output with the SPA
+await buildHelper(join(root, 'public', 'helper'));
 await viteBuild({ root, configFile: join(root, 'vite.config.ts'), logLevel: 'warn' });
 cpSync(join(root, 'dist'), join(out, 'static'), { recursive: true });
 
@@ -193,6 +197,9 @@ writeFileSync(join(out, 'config.json'), JSON.stringify({
   version: 3,
   routes: [
     { src: '^/assets/(.*)$', headers: { 'cache-control': 'public, max-age=31536000, immutable' }, continue: true },
+    // the helper and its install scripts: always the newest, and scripts as text (PowerShell's irm | iex)
+    { src: '^/helper/(.*)$', headers: { 'cache-control': 'public, max-age=0, must-revalidate' }, continue: true },
+    { src: '^/helper/(.*)\\.(sh|ps1)$', headers: { 'content-type': 'text/plain; charset=utf-8' }, continue: true },
     { handle: 'filesystem' },
     { src: '^/api/internal/(run|scan)$', dest: '/api/internal/$1', check: true },
     { src: '^/api(?:/.*)?$', dest: '/api', check: true },

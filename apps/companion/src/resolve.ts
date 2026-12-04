@@ -32,7 +32,7 @@ function envOf(h: Host, name: string) {
   return k ? h.env[k] : undefined;
 }
 
-/** The full path of a CLI when it is in a usual place, otherwise its bare name for the PATH to resolve. */
+/** The full path of a CLI when it is in a usual place, otherwise its bare name for the PATH to resolve. The person's own copy wins over the helper's. */
 export function findBin(name: string, h: Host = realHost()): string {
   const p = pathOf(h);
   if (h.platform === 'win32') {
@@ -41,6 +41,7 @@ export function findBin(name: string, h: Host = realHost()): string {
       p.join(h.home, '.local', 'bin'),                          // Claude Code's own installer
       ...(envOf(h, 'APPDATA') ? [p.join(envOf(h, 'APPDATA')!, 'npm')] : []),   // npm i -g
       ...(envOf(h, 'LOCALAPPDATA') ? [p.join(envOf(h, 'LOCALAPPDATA')!, 'Programs', name)] : []),
+      p.join(h.home, '.arnifi-companion', 'tools'),             // installed by the helper (home.ts)
     ];
     for (const ext of ['.exe', '.cmd', '.bat']) {
       for (const d of dirs) {
@@ -50,7 +51,10 @@ export function findBin(name: string, h: Host = realHost()): string {
     }
     return name;
   }
-  const candidates = [p.join(h.home, '.local/bin', name), `/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`, p.join(h.home, '.npm-global/bin', name)];
+  const candidates = [
+    p.join(h.home, '.local/bin', name), `/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`, p.join(h.home, '.npm-global/bin', name),
+    p.join(h.home, '.arnifi-companion/tools/bin', name),        // installed by the helper (home.ts)
+  ];
   return candidates.find((f) => h.exists(f)) ?? name;
 }
 

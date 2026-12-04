@@ -23,3 +23,5 @@ apps/functions/lib/
 service-account*.json
 firebase-export-*/
 .vercel/
+# built from apps/companion (apps/companion/scripts/build-helper.mjs)
+apps/web/public/helper/

@@ -4,6 +4,7 @@
  *
  *   npm run companion -- connect # ask for the connect code the website shows, pair, then keep running
  *   npm run companion -- connect creative-studio://connect/…   # what "Sign in with ChatGPT" opens
+ *   npm run companion -- connect https://studio.example.com/#123456 --from-website   # what the website's install command runs
  *   npm run companion -- pair --url https://studio.example.com --code 123456 [--name "Ankit's Mac"]
  *   npm run companion            # run: heartbeat + take AI tasks
  *   npm run companion -- status  # what is installed and how it is signed in
@@ -13,6 +14,8 @@
  * "Sign in with ChatGPT" on the website opens a creative-studio:// link, which starts this helper in a
  * Terminal window (link.ts). From there it pairs by itself (asking first for a site it hasn't seen),
  * runs ChatGPT's own sign-in (`codex login`) when needed, and keeps running to make the images.
+ * On a computer that has never run it, the website shows a one-line install command instead
+ * (apps/companion/install/): it fetches this helper as one file (scripts/build-helper.mjs) and starts it.
  *
  * One companion can serve several Creative Studio sites (say localhost and the live site): each
  * `pair` adds a site, and a running companion picks a new pairing up within seconds. Only one
@@ -24,17 +27,17 @@
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { homedir, hostname, platform, tmpdir } from 'node:os';
-import { basename, extname, join } from 'node:path';
+import { hostname, platform, tmpdir } from 'node:os';
+import { basename, delimiter, dirname, extname, join } from 'node:path';
 import { ProviderError, type AIProvider, type AiTask } from '@acs/providers';
 import { ClaudeCodeLocal } from './providers/claude';
 import { OpenAICodexLocal } from './providers/codex';
 import { parseConnectCode } from './connect';
 import { findBin, run } from './exec';
+import { DIR, TOOLS } from './home';
 import { ensureLink, removeLink } from './link';
 
-const VERSION = '0.1.0';
-const DIR = join(homedir(), '.arnifi-companion');
+const VERSION = '0.2.0';
 const CONFIG = join(DIR, 'config.json');
 const LOCK = join(DIR, 'running.pid');
 
@@ -46,6 +49,10 @@ function arg(name: string) {
 }
 
 const originOf = (url: string) => new URL(url).origin;
+
+// ChatGPT's tool from npm starts with `#!/usr/bin/env node`: it needs a node on the PATH, and the one
+// running this helper always works (the website's install may have brought its own, home.ts).
+process.env.PATH = [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter);
 
 /** Every paired site. An older config held exactly one site at the top level. */
 function loadSites(): Config[] {
@@ -153,6 +160,19 @@ async function stillPaired(site: Config, r: Awaited<ReturnType<typeof report>>) 
 const yes = (answer: string | null) => answer !== null && !/^n/i.test(answer.trim());
 
 /**
+ * npm, run by the node that runs this helper: the npm that ships next to it (Node's own download or a
+ * private copy), else the one `npm run` started us with, else whatever `npm` is on the PATH.
+ */
+function npmCommand(): { bin: string; args: string[] } {
+  const here = dirname(process.execPath);
+  for (const cli of [join(here, 'node_modules', 'npm', 'bin', 'npm-cli.js'), join(here, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')]) {
+    if (existsSync(cli)) return { bin: process.execPath, args: [cli] };
+  }
+  if (process.env.npm_execpath) return { bin: process.execPath, args: [process.env.npm_execpath] };
+  return { bin: findBin('npm'), args: [] };
+}
+
+/**
  * Makes sure ChatGPT's tool is installed and signed in with a ChatGPT plan, right here in the
  * terminal: `codex login` opens ChatGPT's own sign-in page in the browser. The sites hear about it as
  * it happens, so the website moves on by itself. `ask` = check with the person first (they didn't come
@@ -162,11 +182,11 @@ async function ensureChatGpt(sites: Config[], reader: ReturnType<typeof lineRead
   let d = await codex.detect();
   if (!d.installed) {
     console.log('\n  ChatGPT\'s tool (the Codex CLI) is not on this computer yet. Creative Studio uses it to make images with your ChatGPT plan.');
-    if (yes(await reader.ask('  Install it now? [Y/n] '))) {
-      // the npm that started this helper; works on Windows too, where npm itself is a .cmd shim
-      const npm = process.env.npm_execpath ? { bin: process.execPath, args: [process.env.npm_execpath] } : { bin: findBin('npm'), args: [] };
-      console.log('  Installing (npm i -g @openai/codex)…');
-      await run(npm.bin, [...npm.args, 'i', '-g', '@openai/codex'], { timeoutMs: 10 * 60_000, echo: true });
+    if (!ask || yes(await reader.ask('  Install it now? [Y/n] '))) {
+      // into the helper's own folder: no admin password, whichever Node this computer has (findBin looks there)
+      const npm = npmCommand();
+      console.log('  Installing ChatGPT\'s tool (one time, about a minute)…');
+      await run(npm.bin, [...npm.args, 'install', '--global', '--prefix', TOOLS, '--no-fund', '--no-audit', '--no-update-notifier', '@openai/codex'], { timeoutMs: 10 * 60_000, echo: true });
       codex.bin = findBin('codex');
       d = await codex.detect();
     }
@@ -198,6 +218,8 @@ async function connect() {
   if (linked.changed) console.log('  Set up: “Sign in with ChatGPT” on the website now opens this helper by itself.');
   const reader = lineReader();
   let given = process.argv.slice(3).filter((a) => !a.startsWith('--')).join(' ');
+  // the install command on the website: the person pasted it themselves, so it goes ahead like the link
+  const fromWebsite = process.argv.includes('--from-website');
   let fromLink = false;
   let checked: Awaited<ReturnType<typeof report>> | null = null;
   for (;;) {
@@ -233,7 +255,7 @@ async function connect() {
     console.log(`  ${problem}`);
     if (parsed.link) console.log('  On the website, press Sign in with ChatGPT again, or paste a connect code here.');
   }
-  await ensureChatGpt(loadSites(), reader, !fromLink);
+  await ensureChatGpt(loadSites(), reader, !fromLink && !fromWebsite);
   reader.close();
   await start();
 }
@@ -323,7 +345,7 @@ async function runJob(cfg: Config, job: WireJob) {
 async function start() {
   let sites = loadSites();
   if (!sites.length) {
-    console.error('Not connected to any website yet. On the website open AI Connections → Sign in with ChatGPT, then double-click "Creative Studio Helper" and paste the connect code.\nOr run: npm run companion -- connect');
+    console.error('Not connected to any website yet. On the website open AI Connections → Sign in with ChatGPT and follow the steps there.');
     process.exit(2);
   }
   if (!takeLock()) {

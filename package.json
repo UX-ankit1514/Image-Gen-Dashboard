@@ -22,6 +22,7 @@
     "build:functions": "npm run build -w @acs/functions",
     "build:web": "npm run build -w @acs/web",
     "companion": "tsx apps/companion/src/cli.ts",
+    "build:helper": "node apps/companion/scripts/build-helper.mjs",
     "deploy:firebase": "npm run build:functions && firebase deploy --only firestore:rules,firestore:indexes,functions",
     "deploy:web": "npm run deploy -w @acs/web",
     "import:relight": "npm run import -w @acs/import-relight --"

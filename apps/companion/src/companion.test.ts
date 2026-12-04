@@ -49,6 +49,12 @@ describe('finding the CLIs', () => {
     expect(findBin('claude', host('darwin', { '/Users/sam/.local/bin/claude': '', '/opt/homebrew/bin/claude': '' }))).toBe('/Users/sam/.local/bin/claude');
     expect(findBin('codex', host('darwin', {}))).toBe('codex');
   });
+  it('finds ChatGPT\'s tool where the helper installed it, after the person\'s own copy', () => {
+    expect(findBin('codex', host('darwin', { '/Users/sam/.arnifi-companion/tools/bin/codex': '' }))).toBe('/Users/sam/.arnifi-companion/tools/bin/codex');
+    expect(findBin('codex', host('darwin', { '/Users/sam/.arnifi-companion/tools/bin/codex': '', '/usr/local/bin/codex': '' }))).toBe('/usr/local/bin/codex');
+    const tools = 'C:\\Users\\sam\\.arnifi-companion\\tools\\codex.cmd';
+    expect(findBin('codex', host('win32', { [tools]: '' }, { Path: 'C:\\Windows' }))).toBe(tools);
+  });
   it('Windows: .exe on the PATH or in Claude Code\'s folder, npm shims in %APPDATA%\\npm', () => {
     const env = { Path: 'C:\\Windows;C:\\tools', APPDATA: 'C:\\Users\\sam\\AppData\\Roaming' };
     expect(findBin('claude', host('win32', { 'C:\\Users\\sam\\.local\\bin\\claude.exe': '' }, env))).toBe('C:\\Users\\sam\\.local\\bin\\claude.exe');

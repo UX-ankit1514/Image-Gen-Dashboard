@@ -7,18 +7,19 @@
  * link, lib/helperLink.ts). The helper connects itself to this site, runs ChatGPT's own sign-in in the
  * browser (the Codex CLI's login, on Mac and Windows) and stays open to make the images. The sign-in
  * never passes through Creative Studio. When the helper is already running the click goes to it
- * directly; when the link can't open anything yet, the old by-hand setup (copy a code, double-click
- * one file, paste) is the fallback, and it sets the link up for next time.
+ * directly. On a computer that has never run the helper the link opens nothing, so there the dialog
+ * leads with a one-line install command (Terminal on Mac, PowerShell on Windows) that fetches the
+ * helper from this site, starts it and sets the link up for next time.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AlertTriangle, Check, ChevronRight, CircleCheck, Copy, FileCode2, Laptop, Link2, Loader2, LogIn, Minus, Plug, ShieldCheck, SquareTerminal, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronRight, CircleCheck, Copy, Laptop, Link2, Loader2, LogIn, Minus, Plug, ShieldCheck, SquareTerminal, X } from 'lucide-react';
 import type { ProviderConnection } from '@acs/types';
 import { api } from '../lib/api';
 import { ago } from '../lib/format';
-import { helperLink } from '../lib/helperLink';
+import { helperIsHere, helperLink, installCommand, markHelperHere, type HelperOs } from '../lib/helperLink';
 import { PageHeader } from '../shell/AppShell';
 import { Badge, Button, cx, Dialog, Segmented, Spinner } from '../ui';
 import { useConnections, type ConnectionsView } from '../editor/ai/useAi';
@@ -108,7 +109,7 @@ export function ConnectionsPage() {
                 {c.provider === 'openai' && data.oauth.openai ? <a href="/api/connections/openai/oauth/start"><Button size="sm" variant="primary">Continue with ChatGPT</Button></a> : null}
               </div>
               {c.provider === 'openai' ? (
-                <p className="mt-3 text-[12px] leading-relaxed text-muted">Opens the helper app in a Terminal window on your computer, which signs you in on ChatGPT’s own page in your browser. Your password never reaches Creative Studio, and images are made with your ChatGPT plan.</p>
+                <p className="mt-3 text-[12px] leading-relaxed text-muted">Works through the helper app on your computer, which you set up once from here (Mac or Windows). It signs you in on ChatGPT’s own page in your browser. Your password never reaches Creative Studio, and images are made with your ChatGPT plan.</p>
               ) : null}
               {c.provider === 'claude' ? <p className="mt-3 text-[12px] leading-relaxed text-muted">Claude runs through Claude Code on your computer, signed in with your Claude subscription. It reads and writes; it does not generate images.</p> : null}
             </div>
@@ -160,9 +161,7 @@ export function ConnectionsPage() {
 
 
 // ---------------------------------------------------------------- setting up the helper app
-type Os = 'mac' | 'windows';
-const guessOs = (): Os => (typeof navigator !== 'undefined' && /Win/i.test(navigator.userAgent) ? 'windows' : 'mac');
-const LAUNCHER = { mac: 'Creative Studio Helper.command', windows: 'Creative Studio Helper.bat' } as const;
+const guessOs = (): HelperOs => (typeof navigator !== 'undefined' && /Win/i.test(navigator.userAgent) ? 'windows' : 'mac');
 
 /** One step: a numbered dot, a plain sentence, an optional detail under it. */
 function Step({ n, title, done, children }: { n: number; title: ReactNode; done?: boolean; children?: ReactNode }) {
@@ -179,7 +178,7 @@ function Step({ n, title, done, children }: { n: number; title: ReactNode; done?
   );
 }
 
-/** The one-line connect code (site + a code that works once for ten minutes), made when it is needed. */
+/** The one-time connect code (works once, for ten minutes), made when it is needed. */
 function useConnectCode(enabled: boolean) {
   const gen = useMutation({ mutationFn: () => api.post<{ code: string; expiresAt: string }>('/connections/pairing-code'), onError: (e) => toast.error(e.message) });
   const [now, setNow] = useState(Date.now());
@@ -187,7 +186,6 @@ function useConnectCode(enabled: boolean) {
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 15_000); return () => clearInterval(t); }, []);
   return {
     code: gen.data?.code ?? null,
-    line: gen.data ? `${window.location.origin}/#${gen.data.code}` : null,
     expired: !!gen.data && Date.parse(gen.data.expiresAt) <= now,
     loading: gen.isPending,
     renew: () => gen.mutate(),
@@ -201,12 +199,12 @@ async function copyText(text: string) {
 }
 
 /** Copy button that says so: the one thing a person has to do on this page. */
-function CopyCode({ text }: { text: string }) {
+function CopyCommand({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="flex items-center gap-2 rounded-lg border border-line-strong bg-panel p-1.5 pl-3">
-      <code className="min-w-0 flex-1 break-all text-[12.5px] leading-snug text-ink" data-testid="connect-code">{text}</code>
-      <Button size="sm" variant="primary" icon={copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />} data-testid="copy-connect-code"
+      <code className="min-w-0 flex-1 break-all text-[12.5px] leading-snug text-ink" data-testid="install-command">{text}</code>
+      <Button size="sm" variant="primary" icon={copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />} data-testid="copy-install-command"
         onClick={async () => { if (await copyText(text)) { setCopied(true); setTimeout(() => setCopied(false), 2500); } }}>
         {copied ? 'Copied' : 'Copy'}
       </Button>
@@ -215,55 +213,39 @@ function CopyCode({ text }: { text: string }) {
 }
 
 /**
- * Getting the helper app running on this computer, in three plain steps. Already connected before
- * (needsCode = false) it is one: open the same file again.
+ * Setting the helper app up on a computer that has never run it, Mac or Windows, nothing to download
+ * by hand: one command pasted into Terminal or PowerShell. It fetches the helper from this site,
+ * connects it with the code inside the command, signs in to ChatGPT and keeps running; from then on
+ * the creative-studio:// link opens it there. `other`: the command is for some other computer.
  */
-function HelperSetup({ needsCode, code, waiting }: { needsCode: boolean; code: ReturnType<typeof useConnectCode>; waiting: boolean }) {
-  const [os, setOs] = useState<Os>(guessOs);
-  const [typing, setTyping] = useState(false);
-  const file = <span className="inline-flex items-center gap-1 rounded bg-hover px-1.5 py-0.5 align-baseline text-[12.5px] font-medium text-ink"><FileCode2 className="size-3.5" />{LAUNCHER[os]}</span>;
-  const hint = os === 'mac'
-    ? 'If your Mac says it can’t open it, right-click the file, choose Open, then Open again.'
-    : 'If Windows says it protected your PC, choose More info, then Run anyway.';
+function HelperInstall({ code, waiting, other = false }: { code: ReturnType<typeof useConnectCode>; waiting: boolean; other?: boolean }) {
+  const [os, setOs] = useState<HelperOs>(guessOs);
+  const command = code.code && !code.expired ? installCommand(os, window.location.origin, code.code) : null;
+  const app = os === 'mac' ? 'Terminal' : 'PowerShell';
   return (
-    <div className="flex flex-col gap-4" data-testid="helper-setup">
+    <div className="flex flex-col gap-4" data-testid="helper-install">
       <div className="flex items-center justify-between gap-3">
-        <span className="text-[13px] text-muted">{needsCode ? 'One-time setup, about a minute.' : 'The helper app isn’t running right now.'}</span>
+        <span className="text-[13px] text-muted">{other ? 'On the computer you want to connect. One-time setup, about a minute.' : 'One-time setup on this computer, about a minute.'}</span>
         <Segmented size="sm" value={os} onChange={setOs} options={[{ value: 'mac', label: 'Mac' }, { value: 'windows', label: 'Windows' }]} />
       </div>
 
-      {needsCode ? (
-        <Step n={1} title="Copy your connect code">
-          {code.expired ? (
-            <div className="flex items-center gap-2 rounded-lg bg-warn-bg px-3 py-2 text-[12.5px] text-[#7a4f10]">
-              This code has expired.<Button size="sm" className="ml-auto" loading={code.loading} onClick={code.renew}>Get a new code</Button>
-            </div>
-          ) : code.line ? <CopyCode text={code.line} /> : <Spinner className="size-4" />}
-        </Step>
-      ) : null}
-
-      <Step n={needsCode ? 2 : 1} title={<>Open the Creative Studio folder and double-click {file}</>}>
-        <span>{hint}</span>
+      <Step n={1} title={`Open ${app}`}>
+        <span>{os === 'mac' ? 'Press ⌘ Space, type Terminal and press Return.' : 'Press the Windows key, type PowerShell and press Enter.'}</span>
       </Step>
 
-      <Step n={needsCode ? 3 : 2} title={needsCode ? 'Paste the code when it asks, then press Enter' : 'Just press Enter when it asks for a code (you’re already connected)'}>
-        <span>Leave that window open while you use Creative Studio. This page moves on by itself.</span>
-        {waiting ? <span className="flex items-center gap-1.5 text-[12px]"><Loader2 className="size-3 animate-spin" />Waiting for the helper…</span> : null}
+      <Step n={2} title="Paste this and press Enter">
+        {code.expired ? (
+          <div className="flex items-center gap-2 rounded-lg bg-warn-bg px-3 py-2 text-[12.5px] text-[#7a4f10]">
+            This command has expired.<Button size="sm" className="ml-auto" loading={code.loading} onClick={code.renew}>Get a new one</Button>
+          </div>
+        ) : command ? <CopyCommand text={command} /> : <Spinner className="size-4" />}
+        <span>It sets up the helper app for your user only, with no admin password, and starts it. The code inside works once, for 10 minutes.</span>
       </Step>
 
-      {needsCode && code.line ? (
-        <div>
-          <button className="flex items-center gap-1 text-[12.5px] text-muted hover:text-ink" onClick={() => setTyping((v) => !v)} aria-expanded={typing}>
-            <ChevronRight className={cx('size-3.5 transition-transform duration-150', typing && 'rotate-90')} />Prefer to type a command?
-          </button>
-          {typing ? (
-            <div className="mt-2 flex flex-col gap-1.5">
-              <span className="text-[12.5px] text-muted">In a terminal (Terminal on Mac, PowerShell on Windows) opened in the Creative Studio folder:</span>
-              <CopyLine text={`npm run companion -- connect "${code.line}"`} />
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+      <Step n={3} title="Sign in to ChatGPT when its page opens">
+        <span>Then leave the {app} window open while you use Creative Studio: it makes your images.{other ? '' : ' This page moves on by itself.'}</span>
+        {waiting ? <span className="flex items-center gap-1.5 text-[12px]"><Loader2 className="size-3 animate-spin" />Waiting for the helper app…</span> : null}
+      </Step>
     </div>
   );
 }
@@ -287,14 +269,27 @@ function useHelperLink(enabled: boolean, auto: boolean) {
 }
 
 /**
- * While the helper isn't running: what happens after the click, in the order it happens, and a way
- * out when nothing opened (the link isn't set up on this computer yet).
+ * While the helper isn't running. A browser can't tell whether the link opens anything (on a computer
+ * without the helper it silently does nothing), so until the helper has been seen working from this
+ * browser (`here`), setting it up comes first and opening it is the second choice. After that the
+ * link opens straight away, with the setup under "Nothing opened?".
  */
-function HelperLaunch({ helper, paired, signIn }: { helper: ReturnType<typeof useHelperLink>; paired: boolean; signIn: boolean }) {
+function HelperLaunch({ helper, paired, signIn, here }: { helper: ReturnType<typeof useHelperLink>; paired: boolean; signIn: boolean; here: boolean }) {
   const [manual, setManual] = useState(false);
   const [now, setNow] = useState(Date.now());
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
-  // nothing came of it after a while: show the by-hand setup without being asked
+  if (!here && helper.launchedAt === null) {
+    return (
+      <div className="flex flex-col gap-4" data-testid="helper-first-time">
+        <HelperInstall code={helper.code} waiting />
+        <div className="flex items-center gap-3 border-t border-line pt-3">
+          <span className="text-[12.5px] text-muted">Already set up on this computer?</span>
+          <Button size="sm" className="ml-auto" icon={<SquareTerminal className="size-3.5" />} loading={helper.code.loading} onClick={helper.launch} data-testid="open-helper">Open helper app</Button>
+        </div>
+      </div>
+    );
+  }
+  // nothing came of it after a while: show the setup without being asked
   const slow = helper.launchedAt !== null && now - helper.launchedAt > 15_000;
   const open = manual || slow;
   return (
@@ -322,8 +317,8 @@ function HelperLaunch({ helper, paired, signIn }: { helper: ReturnType<typeof us
         </button>
         {open ? (
           <div className="mt-3 flex flex-col gap-3">
-            <span className="text-[12.5px] text-muted">Start the helper by hand this once. After that, this button opens it by itself.</span>
-            <HelperSetup needsCode={!paired} code={helper.code} waiting={false} />
+            <span className="text-[12.5px] text-muted">The helper app isn’t set up on this computer yet. Set it up once; after that, this button opens it by itself.</span>
+            <HelperInstall code={helper.code} waiting={false} />
           </div>
         ) : null}
       </div>
@@ -335,40 +330,45 @@ function HelperLaunch({ helper, paired, signIn }: { helper: ReturnType<typeof us
 export function ConnectComputer({ onClose }: { onClose: () => void }) {
   const { data: view } = useConnections(true);
   const [before] = useState(() => ({ ids: new Set(view?.companion.devices.map((d) => d.id) ?? []), online: !!view?.companion.online }));
-  const helper = useHelperLink(true, !before.online);
+  const [here] = useState(helperIsHere);
+  const helper = useHelperLink(true, !before.online && here);
   const live = (view?.companion.devices ?? []).filter((d) => d.lastSeenAt && Date.now() - Date.parse(d.lastSeenAt) < 3 * 60_000);
   const added = view?.companion.devices.find((d) => !before.ids.has(d.id)) ?? (!before.online ? live[0] : undefined);
   const openai = view?.connections.find((c) => c.provider === 'openai');
+  // started from this page while none was running: it runs on this computer
+  useEffect(() => { if (added && !before.online) markHelperHere(); }, [added]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <Dialog open onOpenChange={(v) => !v && onClose()} width={540} title={view?.companion.paired && !before.online ? 'Start the helper app' : 'Connect this computer'}
+    <Dialog open onOpenChange={(v) => !v && onClose()} width={560} title={before.online ? 'Connect another computer' : view?.companion.paired ? 'Start the helper app' : 'Connect this computer'}
       description="The helper app lets Creative Studio use your own ChatGPT and Claude sign-ins. Nothing leaves your computer except the results."
       footer={<Button variant="primary" onClick={onClose}>{added ? 'Done' : 'Close'}</Button>}>
       {!view ? <Spinner className="size-4" /> : added ? (
         <div className="flex items-center gap-2 text-[13.5px] text-ok" data-testid="computer-connected"><CircleCheck className="size-4" />“{added.name}” is connected.</div>
       ) : before.online ? (
-        <HelperSetup needsCode code={helper.code} waiting />
-      ) : <HelperLaunch helper={helper} paired={view.companion.paired} signIn={openai?.cli?.authMethod !== 'ChatGPT'} />}
+        <HelperInstall code={helper.code} waiting other />
+      ) : <HelperLaunch helper={helper} paired={view.companion.paired} signIn={openai?.cli?.authMethod !== 'ChatGPT'} here={here} />}
     </Dialog>
   );
 }
 
 /**
  * "Sign in with ChatGPT": with the helper running, the click goes straight to ChatGPT's sign-in in the
- * browser. Without it, the click opens the helper in a Terminal window, which signs in by itself, so
- * this dialog only follows along.
+ * browser. Without it, the helper is opened (or set up first, on a computer that hasn't got it) and
+ * signs in by itself, so this dialog only follows along.
  */
 export function ConnectChatGpt({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
   const { data: view } = useConnections(true);
   const [onlineAtOpen] = useState(() => !!view?.companion.online);
-  const helper = useHelperLink(!onlineAtOpen, !onlineAtOpen);
+  const [here] = useState(helperIsHere);
+  const helper = useHelperLink(!onlineAtOpen, !onlineAtOpen && here);
   const openai = view?.connections.find((c) => c.provider === 'openai');
   const online = !!view?.companion.online;
   const device = view?.companion.devices.find((d) => d.lastSeenAt && Date.now() - Date.parse(d.lastSeenAt) < 3 * 60_000) ?? view?.companion.devices[0];
   const noCli = online && device?.codexInstalled === false;
   const connected = openai?.status === 'connected';
   const signedIn = openai?.cli?.authMethod === 'ChatGPT';
-  const launched = helper.launchedAt !== null;
+  // a helper started from this dialog, by the link or the install command, signs in by itself
+  const selfSignIn = helper.launchedAt !== null || (!onlineAtOpen && !here);
   const s = openai?.signIn ?? null;
   const [asked, setAsked] = useState(false);
   const started = useRef(false);
@@ -378,28 +378,30 @@ export function ConnectChatGpt({ onClose }: { onClose: () => void }) {
     onError: (e) => toast.error(e.message),
   });
   // the helper was already running and ChatGPT isn't signed in: the click on "Sign in with ChatGPT"
-  // means go. A helper opened from here signs in by itself, so it isn't asked a second time.
+  // means go. A helper started from here signs in by itself, so it isn't asked a second time.
   useEffect(() => {
-    if (started.current || launched || !online || noCli || connected || asked || signIn.isPending || s?.state === 'requested' || s?.state === 'opened') return;
+    if (started.current || selfSignIn || !online || noCli || connected || asked || signIn.isPending || s?.state === 'requested' || s?.state === 'opened') return;
     started.current = true;
     signIn.mutate();
-  }, [online, noCli, connected, launched]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [online, noCli, connected, selfSignIn]); // eslint-disable-line react-hooks/exhaustive-deps
+  // none was running when this opened and now one is: it runs on this computer
+  useEffect(() => { if (!onlineAtOpen && online) markHelperHere(); }, [online]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (connected) toast.success('ChatGPT is connected'); }, [connected]);
 
   const pending = s?.state === 'requested' || s?.state === 'opened' || signIn.isPending;
   return (
-    <Dialog open onOpenChange={(v) => !v && onClose()} width={540} title={signedIn && !connected ? 'Start the helper app' : 'Sign in with ChatGPT'}
-      description={signedIn ? 'ChatGPT is signed in on your computer. The helper app needs to be running to make images.' : 'A Terminal window opens on your computer and signs you in on ChatGPT’s own page in your browser. Creative Studio never sees your password.'}
+    <Dialog open onOpenChange={(v) => !v && onClose()} width={560} title={signedIn && !connected ? 'Start the helper app' : 'Sign in with ChatGPT'}
+      description={signedIn ? 'ChatGPT is signed in on your computer. The helper app needs to be running to make images.' : 'The helper app on your computer signs you in on ChatGPT’s own page in your browser. Creative Studio never sees your password.'}
       footer={<Button variant="primary" onClick={onClose}>{connected ? 'Done' : 'Close'}</Button>}>
       <div data-testid="connect-chatgpt">
         {!view || !openai ? <Spinner className="size-4" /> : connected ? (
           <div className="flex items-center gap-2 text-[13.5px] text-ok"><CircleCheck className="size-4" />Connected. Images are now made with your ChatGPT plan.</div>
         ) : !online ? (
-          <HelperLaunch helper={helper} paired={view.companion.paired} signIn={!signedIn} />
+          <HelperLaunch helper={helper} paired={view.companion.paired} signIn={!signedIn} here={here} />
         ) : noCli ? (
           <div className="flex flex-col gap-2 text-[13px] text-muted">
             <span className="text-[14px] font-semibold text-ink">One more thing to install</span>
-            <span>ChatGPT’s tool (the Codex CLI) isn’t on this computer yet. In a terminal, run:</span>
+            <span>ChatGPT’s tool (the Codex CLI) isn’t on this computer yet. Close the helper app’s window and press Sign in with ChatGPT again: the helper installs it. Or, in a terminal, run:</span>
             <CopyLine text="npm i -g @openai/codex" />
             <div><Button size="sm" onClick={() => signIn.mutate()} loading={signIn.isPending}>I installed it, try again</Button></div>
           </div>
@@ -408,10 +410,10 @@ export function ConnectChatGpt({ onClose }: { onClose: () => void }) {
             <span className="flex items-start gap-1.5 text-[13px] text-err"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" />{s.message}</span>
             <div><Button size="sm" variant="primary" icon={<LogIn className="size-3.5" />} onClick={() => signIn.mutate()}>Try again</Button></div>
           </div>
-        ) : pending || launched ? (
+        ) : pending || selfSignIn ? (
           <div className="flex items-start gap-2 text-[13.5px]" data-testid="signing-in">
             <Loader2 className="mt-0.5 size-4 shrink-0 animate-spin" />
-            <span>{s?.state === 'opened' ? 'ChatGPT’s sign-in page is open in your browser. Sign in there, then come back. This updates by itself.' : launched ? 'The helper app is running. Getting ChatGPT ready…' : 'Opening ChatGPT’s sign-in page…'}</span>
+            <span>{s?.state === 'opened' ? 'ChatGPT’s sign-in page is open in your browser. Sign in there, then come back. This updates by itself.' : selfSignIn ? 'The helper app is running. Getting ChatGPT ready…' : 'Opening ChatGPT’s sign-in page…'}</span>
           </div>
         ) : (
           <Button variant="primary" icon={<LogIn className="size-3.5" />} onClick={() => signIn.mutate()}>Sign in with ChatGPT</Button>
