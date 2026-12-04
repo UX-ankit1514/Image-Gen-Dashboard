@@ -25,7 +25,7 @@ import { MAX_GENERATE_CARDS, type Batch, type Design, type Job } from '@acs/type
 import { api } from '../lib/api';
 import { builtinUrl } from '../lib/builtins';
 import { plural } from '../lib/format';
-import { useCards, useJobs, useProject } from '../lib/queries';
+import { calm, useCards, useJobs, useProject } from '../lib/queries';
 import type { AssetX, CardBundle, CardX } from '../lib/types';
 import { Badge, Button, cx, Dialog, Empty, Spinner, Textarea } from '../ui';
 import { Thumb } from '../components/Thumb';
@@ -229,8 +229,7 @@ export function GenerateReviewPage() {
   const run = useQuery({
     queryKey: ['generation', bid],
     queryFn: () => api.get<Run>(`/batches/${bid}/generation`),
-    refetchInterval: (q) => (q.state.data?.jobs.some(isLive) ? 2000 : false),
-    refetchIntervalInBackground: true,
+    refetchInterval: (q) => (q.state.data?.jobs.some(isLive) ? calm(q, 3000) : false),
   });
   const jobs = run.data?.jobs ?? [];
 
@@ -245,7 +244,7 @@ export function GenerateReviewPage() {
     queryKey: ['generation-assets', bid, allIds.join(',')],
     enabled: allIds.length > 0,
     queryFn: () => api.post<AssetX[]>('/assets/resolve', { ids: allIds }),
-    refetchInterval: (q) => (q.state.data?.some((a) => a.status === 'pending') ? 2000 : false),
+    refetchInterval: (q) => (q.state.data?.some((a) => a.status === 'pending') ? calm(q, 3000) : false),
     placeholderData: (prev) => prev,
   });
   const assets = useMemo(() => new Map((assetsQ.data ?? []).map((a) => [a.id, a])), [assetsQ.data]);

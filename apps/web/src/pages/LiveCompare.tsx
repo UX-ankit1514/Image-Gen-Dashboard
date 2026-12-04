@@ -11,7 +11,7 @@ import { AlertTriangle, ArrowLeft, Download, ExternalLink, Loader2, RefreshCw } 
 import { REBUILD_EXACT, type RebuildInfo } from '@acs/types';
 import { api } from '../lib/api';
 import { plural } from '../lib/format';
-import { useCards, useJobs, useProject } from '../lib/queries';
+import { calm, useCards, useJobs, useProject } from '../lib/queries';
 import type { AssetX, CardX } from '../lib/types';
 import { Badge, Button, cx, Empty, Segmented, Spinner } from '../ui';
 import { Thumb } from '../components/Thumb';
@@ -41,7 +41,8 @@ export function LiveComparePage() {
   const { data: proj } = useProject(pid);
   const { data: jobs } = useJobs(pid);
   const working = !!jobs?.jobs.some((j) => ['sheet.rebuild', 'render'].includes(j.type) && ['queued', 'running'].includes(j.status));
-  const { data: cards, isLoading } = useCards(pid, true);
+  // the screen follows along only while rows are still being read or rendered: each poll reads every card
+  const { data: cards, isLoading } = useCards(pid, (all) => working || all.some((c) => c.status !== 'archived' && groupOf(c.rebuild) === 'pending'));
   const list = useMemo(() => (cards ?? []).filter((c) => c.status !== 'archived').sort((a, b) => a.order - b.order), [cards]);
   const pending = list.some((c) => groupOf(c.rebuild) === 'pending') || working;
 
@@ -55,7 +56,7 @@ export function LiveComparePage() {
       for (let i = 0; i < liveIds.length; i += 200) out.push(...await api.post<AssetX[]>('/assets/resolve', { ids: liveIds.slice(i, i + 200) }));
       return out;
     },
-    refetchInterval: (q) => (q.state.data?.some((a) => a.status === 'pending') ? 2000 : false),
+    refetchInterval: (q) => (q.state.data?.some((a) => a.status === 'pending') ? calm(q, 3000) : false),
   });
   const liveById = useMemo(() => new Map((live ?? []).map((a) => [a.id, a])), [live]);
 

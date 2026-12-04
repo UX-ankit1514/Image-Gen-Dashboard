@@ -227,7 +227,8 @@ ai.post('/companion/jobs/next', async (c) => {
   const d = await device(c);
   const b = await body(c, z.object({ types: z.array(z.enum(['ai.text', 'ai.vision', 'ai.image', 'ai.classify'])), providers: z.array(z.enum(['openai', 'claude'])) }));
   const ctx = ctxFor(c.env, `device:${d.id}`);
-  await ctx.db.update(P.device(d.id), { lastSeenAt: nowIso() });
+  // the helper asks every few seconds: "seen" is written once a minute at most (online means seen in the last 3)
+  if (!d.lastSeenAt || Date.now() - Date.parse(d.lastSeenAt) > 60_000) await ctx.db.update(P.device(d.id), { lastSeenAt: nowIso() });
   const conns = await getConnections(ctx);
   // a sign-in asked for in the dashboard comes first: nothing else can run until the CLI is signed in
   const signIn = await claimSignIn(ctx, conns, d.id);

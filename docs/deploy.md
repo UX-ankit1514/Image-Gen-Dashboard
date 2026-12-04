@@ -57,8 +57,14 @@ service account, plus the rules and indexes (they deploy on the free Spark plan)
   runner works at a time (`runner/lease` in Firestore). The functions call each other with a header
   derived from `TOKEN_KEY`.
 * Limits (Hobby plan): a job gets at most 300 s, so an export of more than about 60 cards may stop and is
-  retried, then marked failed; each poll of the project page reads the last day of jobs only, to stay
-  inside Firestore's free 50,000 reads a day.
+  retried, then marked failed.
+* Firestore's free (Spark) plan allows 50,000 document reads and 20,000 writes a day. Past that every
+  request fails until midnight US Pacific time (1:30 PM in India; 12:30 PM in summer), and the app says
+  so ("The studio's database has used up today's free allowance…"). Each document a page's poll returns
+  is one read, so the polls ask only for unfinished jobs and failures, run quickly only while something
+  changes, slow down to every 2 minutes when nothing does, and pause for a minute after that error.
+  A busy day of 50-card runs can still go past the free reads: the Blaze plan keeps the free allowance
+  and bills what goes over (cents per 100,000 reads); set a budget alert when switching.
 * Settings → Environment Variables (Production):
   `FIRESTORE_PROJECT_ID`, `GOOGLE_SA_EMAIL`, `GOOGLE_SA_KEY` (the private key, `\n` escapes are fine),
   `STORAGE_ENDPOINT`, `STORAGE_BUCKET`, `STORAGE_REGION` (`auto` for R2), `STORAGE_ACCESS_KEY_ID`,
@@ -78,7 +84,7 @@ service account, plus the rules and indexes (they deploy on the free Spark plan)
 ## 4. Companion against production
 
 ```bash
-npm run companion -- connect "https://arnifi-creative-studio.<you>.workers.dev/#<code from AI Connections>"   # or double-click Creative Studio Helper
+npm run companion -- connect "https://arnifi-creative-studio.<you>.workers.dev/#<code from AI Connections>"   # or the install command AI Connections shows
 ```
 
 ## 5. Smoke test

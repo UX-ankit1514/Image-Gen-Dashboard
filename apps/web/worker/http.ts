@@ -2,7 +2,7 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import type { z } from 'zod';
 import { FirestoreError } from '@acs/firestore';
-import { AppError, friendly, invalid } from '@acs/shared';
+import { AppError, DB_LIMIT_MESSAGE, dbLimitResetsAt, friendly, invalid } from '@acs/shared';
 import type { Env } from './env';
 
 export type HonoEnv = { Bindings: Env };
@@ -29,6 +29,11 @@ export function onError(err: Error, c: C) {
     return c.json({ error: err.userMessage, code: err.code }, err.status as 400);
   }
   if (err instanceof FirestoreError && err.status === 404) return c.json({ error: "We couldn't find that." }, 404);
+  // the database's free daily allowance is used up: say so, and when it comes back (the page shows it in local time)
+  if (err instanceof FirestoreError && (err.status === 429 || err.code === 'RESOURCE_EXHAUSTED')) {
+    console.warn('database daily limit:', err.message);
+    return c.json({ error: DB_LIMIT_MESSAGE, code: 'db_limit', resetAt: dbLimitResetsAt().toISOString() }, 503);
+  }
   console.error(err);
   return c.json({ error: friendly(err) }, 500);
 }

@@ -145,11 +145,22 @@ export async function cancelBatch(ctx: Ctx, batchId: string) {
   return { cancelled: open.length };
 }
 
-/** A project's jobs from the last day: everything the progress strips and review screens show. The
- *  bound keeps an idle project page to a read or two per poll instead of hundreds of old jobs. */
+/** The jobs the project screens show: unfinished ones and failures to retry. */
+const SHOWN: JobStatus[] = ['queued', 'preparing', 'running', 'paused', 'failed'];
+
+/**
+ * A project's jobs from the last day that the progress strips and review screens show: unfinished
+ * ones and failures, newest first. These screens poll, and every document a poll returns counts
+ * against the database's daily allowance (50,000 reads on Firebase's free plan; past it nothing
+ * loads until midnight US Pacific time). So this asks for one status at a time instead of reading the
+ * whole day's jobs: a quiet project costs five reads, not hundreds of finished jobs. Equality filters
+ * need no composite index (Firestore merges its single-field indexes, as `retryFailed` relies on too).
+ */
 export async function activeJobs(db: Db, projectId: string) {
   const since = new Date(Date.now() - 24 * 3600_000).toISOString();
-  return db.query<Job>(P.jobs, { where: [['projectId', '==', projectId], ['createdAt', '>=', since]], orderBy: [['createdAt', 'desc']], limit: 300 });
+  const lists = await Promise.all(SHOWN.map((status) =>
+    db.query<Job>(P.jobs, { where: [['projectId', '==', projectId], ['status', '==', status]], limit: status === 'failed' ? 100 : 300 })));
+  return lists.flat().filter((j) => j.createdAt >= since).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 /** The companion asks for work; claimed in a transaction so two devices never run one job. */

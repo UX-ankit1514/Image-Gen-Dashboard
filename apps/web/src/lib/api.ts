@@ -7,7 +7,25 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * The studio's database has used up its free daily allowance (code `db_limit`): every request fails
+ * until it resets. Reads wait a minute before asking the server again instead of every poll asking
+ * every few seconds, and the message says when it comes back in this computer's time.
+ */
+let dbLimit: { error: ApiError; until: number } | null = null;
+const DB_LIMIT_PAUSE_MS = 60_000;
+
+function dbLimitError(status: number, d: Record<string, unknown>) {
+  const at = typeof d.resetAt === 'string' ? new Date(d.resetAt) : null;
+  const when = at && !Number.isNaN(at.getTime()) ? at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null;
+  const message = when
+    ? `The studio's database has used up today's free allowance, so nothing can load right now. It comes back at ${when}.`
+    : String(d.error);
+  return new ApiError(message, status, d);
+}
+
 async function request<T>(method: string, path: string, body?: unknown, init: RequestInit = {}): Promise<T> {
+  if (dbLimit && Date.now() < dbLimit.until && method === 'GET') throw dbLimit.error;
   const isForm = body instanceof FormData;
   let res: Response;
   try {
@@ -29,8 +47,14 @@ async function request<T>(method: string, path: string, body?: unknown, init: Re
   }
   if (!res.ok) {
     const d = (data ?? {}) as Record<string, unknown>;
+    if (d.code === 'db_limit') {
+      const error = dbLimitError(res.status, d);
+      dbLimit = { error, until: Date.now() + DB_LIMIT_PAUSE_MS };
+      throw error;
+    }
     throw new ApiError(typeof d.error === 'string' ? d.error : 'Something went wrong. Try again.', res.status, d);
   }
+  dbLimit = null;
   return data as T;
 }
 
@@ -50,6 +74,6 @@ export const api = {
 
 export const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { staleTime: 15_000, refetchOnWindowFocus: false, retry: (n, e) => !(e instanceof ApiError && (e.status < 500 || e.data.code === 'not_configured')) && n < 2 },
+    queries: { staleTime: 15_000, refetchOnWindowFocus: false, retry: (n, e) => !(e instanceof ApiError && (e.status < 500 || e.data.code === 'not_configured' || e.data.code === 'db_limit')) && n < 2 },
   },
 });

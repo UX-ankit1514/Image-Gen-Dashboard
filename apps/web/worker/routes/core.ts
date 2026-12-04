@@ -368,9 +368,9 @@ core.patch('/assets/:aid', async (c) => {
 core.get('/projects/:pid/jobs', async (c) => {
   const ctx = ctxFor(c.env);
   const jobs = await activeJobs(ctx.db, c.req.param('pid'));
-  // what the strips show: the last day of runs (each document read counts against the free quota)
+  // what the strips show: the last day's runs (each document read counts against the database's daily allowance)
   const since = new Date(Date.now() - 24 * 3600_000).toISOString();
-  const batches = await ctx.db.query<Batch>(P.batches, { where: [['projectId', '==', c.req.param('pid')], ['createdAt', '>=', since]], orderBy: [['createdAt', 'desc']], limit: 20 });
+  const batches = await ctx.db.query<Batch>(P.batches, { where: [['projectId', '==', c.req.param('pid')], ['createdAt', '>=', since]], orderBy: [['createdAt', 'desc']], limit: 10 });
   if (jobs.some(needsKick)) kickRunner(c);
   return c.json({ jobs: jobs.map(({ input: _i, ...rest }) => rest), batches });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fileStem, friendly, hamming, matchUploads, renderName, sheetNaming, sniffImage, uniqueNames } from './index';
+import { DB_LIMIT_MESSAGE, dbLimitResetsAt, fileStem, friendly, hamming, matchUploads, renderName, sheetNaming, sniffImage, uniqueNames } from './index';
 
 describe('naming (PRD §69)', () => {
   it('default template', () => {
@@ -24,6 +24,16 @@ describe('friendly errors (PRD §81)', () => {
     const closed = new Error('Connection closed.');
     closed.name = 'ConnectionClosedError';
     expect(friendly(closed)).toBe('The preview renderer stopped unexpectedly. Retry to render it again.');
+  });
+  it("blames the studio's database, not the AI plan, when the database's daily allowance is used up", () => {
+    expect(friendly(new Error('firestore 429: Too Many Requests'))).toBe(DB_LIMIT_MESSAGE);
+    expect(friendly(new Error('firestore RESOURCE_EXHAUSTED: Quota exceeded.'))).toBe(DB_LIMIT_MESSAGE);
+    expect(friendly(new Error("You've hit your usage limit. Try again at 4:55 PM."))).toBe('Your AI plan has reached its current usage limit.');
+  });
+  it("knows when the database's allowance comes back: midnight in Los Angeles", () => {
+    expect(dbLimitResetsAt(new Date('2026-12-04T07:57:03Z')).toISOString()).toBe('2026-12-04T08:00:00.000Z');   // PST, 1:30 PM in India
+    expect(dbLimitResetsAt(new Date('2026-12-04T08:00:39Z')).toISOString()).toBe('2026-12-05T08:00:00.000Z');
+    expect(dbLimitResetsAt(new Date('2026-07-01T20:00:00Z')).toISOString()).toBe('2026-07-02T07:00:00.000Z');   // PDT
   });
 });
 

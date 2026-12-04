@@ -16,7 +16,7 @@ import { runBatch } from './services/batch';
 import { createExport } from './services/sources';
 import { applyOverrides, diffOverrides, updateLayer } from '@acs/renderer';
 import { seedRecipes } from './services/recipes';
-import { appendToBatch, cancelBatch, claimCompanionJob, completeJob, enqueueBatch } from './services/jobs';
+import { activeJobs, appendToBatch, cancelBatch, claimCompanionJob, completeJob, enqueueBatch } from './services/jobs';
 
 const host = process.env.FIRESTORE_EMULATOR_HOST;
 const d = host ? describe : describe.skip;
@@ -200,4 +200,21 @@ d('firestore domain flows (emulator)', () => {
     expect(big.jobs.map((j) => j.cardId)).toEqual(cards.slice(0, 150).map((c) => c.id));   // in the order asked, though read in parallel
     expect(big.jobs.filter((j) => meta(j).request).length).toBe(75);
   }, 120_000);
+
+  it("a project's job strip reads only unfinished jobs and the last day's failures, newest first", async () => {
+    const at = (hoursAgo: number) => new Date(Date.now() - hoursAgo * 3600_000).toISOString();
+    const put = (id: string, projectId: string, status: Job['status'], hoursAgo: number) =>
+      db.set(P.job(id), { id, projectId, status, type: 'render', executor: 'functions', createdAt: at(hoursAgo), updatedAt: at(hoursAgo) });
+    await Promise.all([
+      put('job_strip_queued', 'prj_strip', 'queued', 0.1),
+      put('job_strip_running', 'prj_strip', 'running', 0.2),
+      put('job_strip_paused', 'prj_strip', 'paused', 0.3),
+      put('job_strip_failed', 'prj_strip', 'failed', 2),
+      put('job_strip_done', 'prj_strip', 'completed', 0.05),        // finished: not read at all
+      put('job_strip_cancelled', 'prj_strip', 'cancelled', 0.05),
+      put('job_strip_old_failed', 'prj_strip', 'failed', 30),       // older than a day
+      put('job_strip_other', 'prj_strip_other', 'queued', 0.1),     // another project
+    ]);
+    expect((await activeJobs(db, 'prj_strip')).map((j) => j.id)).toEqual(['job_strip_queued', 'job_strip_running', 'job_strip_paused', 'job_strip_failed']);
+  });
 });

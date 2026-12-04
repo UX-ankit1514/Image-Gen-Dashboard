@@ -9,9 +9,10 @@ export interface ConnectionsView {
   oauth: { openai: boolean };
 }
 
-/** `fast` while something is about to change (a sign-in in progress, a companion being paired). */
+/** `fast` while something is about to change (a sign-in in progress, a companion being paired);
+ *  otherwise once a minute, which is how quickly a helper app is seen going on or off line anyway. */
 export const useConnections = (fast = false) =>
-  useQuery({ queryKey: ['connections'], queryFn: () => api.get<ConnectionsView>('/connections'), refetchInterval: fast ? 2000 : 20_000 });
+  useQuery({ queryKey: ['connections'], queryFn: () => api.get<ConnectionsView>('/connections'), refetchInterval: fast ? 2000 : 60_000 });
 
 export type Need = keyof Pick<ProviderCapabilities, 'textGeneration' | 'visionAnalysis' | 'imageGeneration' | 'imageEditing' | 'structuredOutput'>;
 
